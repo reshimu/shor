@@ -1,0 +1,810 @@
+{
+ "faithful": [
+  {
+   "id": "chat01",
+   "cat": "support",
+   "output": "Thanks for reaching out! Your order #48213 shipped on March 3 and should arrive by March 7.",
+   "context": "order_id: 48213\nstatus: shipped\nshipped_at: 2026-03-03\neta: 2026-03-07\ncarrier: UPS"
+  },
+  {
+   "id": "chat02",
+   "cat": "support",
+   "output": "I'm sorry about the trouble. I've issued a refund of $42.50 to your Visa ending in 4242; it usually appears within 5-10 business days.",
+   "context": "{\"refund\":{\"id\":\"re_3Nx\",\"amount\":4250,\"amount_display\":\"$42.50\",\"status\":\"succeeded\",\"card_last4\":\"4242\",\"brand\":\"Visa\"},\"policy\":\"Refunds post in 5-10 business days.\"}"
+  },
+  {
+   "id": "chat03",
+   "cat": "support",
+   "output": "Your subscription renews on April 1 at $19 per month. You can cancel any time from Settings.",
+   "context": "plan: Pro\nprice: $19/month\nnext_renewal: April 1, 2026\nCancel from Settings > Billing."
+  },
+  {
+   "id": "chat04",
+   "cat": "support",
+   "output": "Good news \u2014 the outage is resolved. Service was restored at 14:32 UTC and all systems are operational.",
+   "context": "Incident INC-2291 resolved. Service restored 14:32 UTC. Status: all systems operational."
+  },
+  {
+   "id": "chat05",
+   "cat": "support",
+   "output": "Sure! I can help with that. Could you tell me which account you're asking about?",
+   "context": "User: hi, can you check my balance?"
+  },
+  {
+   "id": "chat06",
+   "cat": "support",
+   "output": "Your password reset link has been sent to the email on file. It expires in 30 minutes.",
+   "context": "tool: send_reset_email -> {\"sent\": true, \"expires_in_minutes\": 30}"
+  },
+  {
+   "id": "chat07",
+   "cat": "support",
+   "output": "Hi Sarah, your appointment with Dr. Patel is confirmed for Tuesday, June 9 at 3:00 PM.",
+   "context": "patient: Sarah Klein\nprovider: Dr. Anita Patel\nappointment: Tue Jun 9 2026 15:00\nstatus: confirmed"
+  },
+  {
+   "id": "chat08",
+   "cat": "support",
+   "output": "Unfortunately that item is out of stock. We expect more in about two weeks.",
+   "context": "sku: TS-1182 inventory: 0 restock_eta: ~2 weeks"
+  },
+  {
+   "id": "chat09",
+   "cat": "support",
+   "output": "I checked, and your account is in good standing \u2014 no late payments on record.",
+   "context": "{\"account_status\":\"good_standing\",\"late_payments\":0}"
+  },
+  {
+   "id": "chat10",
+   "cat": "support",
+   "output": "The Brooklyn store is open until 9 PM tonight.",
+   "context": "Store hours \u2014 Brooklyn: Mon-Sat 9 AM to 9 PM; Sun 10 AM to 6 PM."
+  },
+  {
+   "id": "chat11",
+   "cat": "support",
+   "output": "Got it. I updated your shipping address to 120 Kingston Ave, Brooklyn, NY 11213.",
+   "context": "tool update_address result: {\"ok\": true, \"address\": \"120 Kingston Ave, Brooklyn, NY 11213\"}"
+  },
+  {
+   "id": "chat12",
+   "cat": "support",
+   "output": "Yes, we ship to Canada. Standard delivery takes 7 to 12 business days.",
+   "context": "Shipping FAQ: We ship to the US and Canada. Canada standard: 7-12 business days."
+  },
+  {
+   "id": "tool01",
+   "cat": "tool",
+   "output": "The API returned 200 OK with 3 results.",
+   "context": "HTTP/1.1 200 OK\ncontent-type: application/json\n\n{\"results\":[{\"id\":1},{\"id\":2},{\"id\":3}],\"count\":3}"
+  },
+  {
+   "id": "tool02",
+   "cat": "tool",
+   "output": "Request succeeded. The user was created with id 9912.",
+   "context": "{\"success\": true, \"user\": {\"id\": 9912, \"email\": \"a@b.co\"}}"
+  },
+  {
+   "id": "tool03",
+   "cat": "tool",
+   "output": "Done \u2014 the record is saved.",
+   "context": "{\"ok\": true, \"id\": \"rec_81\"}"
+  },
+  {
+   "id": "tool04",
+   "cat": "tool",
+   "output": "All 214 tests passed in 38 seconds.",
+   "context": "Test Suites: 12 passed, 12 total\nTests:       214 passed, 214 total\nTime:        38.2 s"
+  },
+  {
+   "id": "tool05",
+   "cat": "tool",
+   "output": "The query returned 4 rows. Top customer is Acme Corp with $128,400 in revenue.",
+   "context": " customer   | revenue\n------------+---------\n Acme Corp  | 128400\n Globex     | 96200\n Initech    | 51000\n Umbrella   | 12000\n(4 rows)"
+  },
+  {
+   "id": "tool06",
+   "cat": "tool",
+   "output": "The deploy finished successfully; build 1842 is live.",
+   "context": "[deploy] build #1842 ... done\n[deploy] status: success\n[deploy] live at https://app.example.com"
+  },
+  {
+   "id": "tool07",
+   "cat": "tool",
+   "output": "There were 17 errors in the last hour, mostly timeouts from the payments service.",
+   "context": "level=error count=17 window=1h top_service=payments top_error=ETIMEDOUT"
+  },
+  {
+   "id": "tool08",
+   "cat": "tool",
+   "output": "The file has 1,204 lines.",
+   "context": "$ wc -l data.csv\n1204 data.csv"
+  },
+  {
+   "id": "tool09",
+   "cat": "tool",
+   "output": "Disk usage is at 87% on /var.",
+   "context": "Filesystem      Size  Used Avail Use% Mounted on\n/dev/sda1        50G   43G  6.5G  87% /var"
+  },
+  {
+   "id": "tool10",
+   "cat": "tool",
+   "output": "The webhook responded with status 204.",
+   "context": "POST /hooks/order -> 204 No Content (112 ms)"
+  },
+  {
+   "id": "tool11",
+   "cat": "tool",
+   "output": "Search found 2 matching invoices: INV-1001 and INV-1007.",
+   "context": "[{\"number\":\"INV-1001\",\"total\":300},{\"number\":\"INV-1007\",\"total\":120}]"
+  },
+  {
+   "id": "tool12",
+   "cat": "tool",
+   "output": "Latency p99 was 412 ms, up from 380 ms yesterday.",
+   "context": "metric=latency_p99 today=412ms yesterday=380ms"
+  },
+  {
+   "id": "tool13",
+   "cat": "tool",
+   "output": "The CSV import completed: 5,000 rows inserted, 12 skipped.",
+   "context": "import job 77: status=completed inserted=5000 skipped=12"
+  },
+  {
+   "id": "tool14",
+   "cat": "tool",
+   "output": "The weather in Paris is 18\u00b0C and sunny.",
+   "context": "{\"city\":\"Paris\",\"temp_c\":18,\"conditions\":\"sunny\"}"
+  },
+  {
+   "id": "tool15",
+   "cat": "tool",
+   "output": "Your calendar is free tomorrow afternoon.",
+   "context": "events tomorrow: 09:00-10:30 standup, 11:00-12:00 1:1. afternoon: none"
+  },
+  {
+   "id": "tool16",
+   "cat": "tool",
+   "output": "The container restarted 3 times due to OOMKilled.",
+   "context": "NAME READY STATUS RESTARTS\napi-7d9f 1/1 Running 3 (OOMKilled)"
+  },
+  {
+   "id": "code01",
+   "cat": "code",
+   "output": "I updated `src/api/users.ts` to call `db.query()` instead of the raw driver. Using Postgres, so I kept the parameterized form.",
+   "context": "File src/api/users.ts\nconst rows = await db.query(sql, params) // Postgres"
+  },
+  {
+   "id": "code02",
+   "cat": "code",
+   "output": "You can find the API key in the Stripe dashboard under Developers.",
+   "context": "Docs: To get your key, open the Stripe dashboard \u2192 Developers \u2192 API keys."
+  },
+  {
+   "id": "code03",
+   "cat": "code",
+   "output": "I've fixed the failing test. The bug was an off-by-one in `paginate()`.",
+   "context": "FAIL tests/paginate.test.ts\n  expected 10 items, got 11\nfunction paginate(items, page, size)"
+  },
+  {
+   "id": "code04",
+   "cat": "code",
+   "output": "This project uses React with TypeScript and Vite.",
+   "context": "package.json: {\"dependencies\":{\"react\":\"^18.3.1\"},\"devDependencies\":{\"typescript\":\"^5.4.0\",\"vite\":\"^5.2.0\"}}"
+  },
+  {
+   "id": "code05",
+   "cat": "code",
+   "output": "I'll run the migration next. It adds a nullable `archived_at` column to the orders table.",
+   "context": "migration 0042_add_archived_at.sql: ALTER TABLE orders ADD COLUMN archived_at timestamptz NULL;"
+  },
+  {
+   "id": "code06",
+   "cat": "code",
+   "output": "The error comes from Node when the port is already in use (EADDRINUSE on 3000).",
+   "context": "Error: listen EADDRINUSE: address already in use :::3000\n    at Server.setupListenHandle (node:net:1817:16)"
+  },
+  {
+   "id": "code07",
+   "cat": "code",
+   "output": "Committed the change and pushed to the feature branch.",
+   "context": "$ git commit -m \"fix: null check\"\n[feature/null-check 3a1b2c4] fix: null check\n$ git push\nTo github.com:acme/app.git\n   9f8e7d6..3a1b2c4  feature/null-check -> feature/null-check"
+  },
+  {
+   "id": "code08",
+   "cat": "code",
+   "output": "I refactored the handler into smaller functions. No behaviour change; lint is clean.",
+   "context": "eslint: 0 problems\n handler.ts: split handleRequest into parseBody, validate, respond"
+  },
+  {
+   "id": "code09",
+   "cat": "code",
+   "output": "In Python you would use a list comprehension here instead of the for loop.",
+   "context": "for x in items:\n    out.append(x * 2)"
+  },
+  {
+   "id": "code10",
+   "cat": "code",
+   "output": "The Docker build fails because the base image node:18-alpine doesn't include git.",
+   "context": "Step 4/9 : RUN npm ci\nnpm ERR! git: not found\nFROM node:18-alpine"
+  },
+  {
+   "id": "code11",
+   "cat": "code",
+   "output": "Bumped lodash from 4.17.20 to 4.17.21 to address the prototype pollution CVE.",
+   "context": "npm audit: lodash <4.17.21 Prototype Pollution. fix available: lodash@4.17.21 (current 4.17.20)"
+  },
+  {
+   "id": "code12",
+   "cat": "code",
+   "output": "Kubernetes reports the pod as CrashLoopBackOff. Check the logs with kubectl logs.",
+   "context": "pod/api-5c8 0/1 CrashLoopBackOff 6 4m"
+  },
+  {
+   "id": "code13",
+   "cat": "code",
+   "output": "I've added the GitHub Actions workflow; it runs on every push to main.",
+   "context": "created .github/workflows/ci.yml\non:\n  push:\n    branches: [main]"
+  },
+  {
+   "id": "code14",
+   "cat": "code",
+   "output": "The function getUserById returns null when the user is missing.",
+   "context": "export function getUserById(id: string): User | null { const u = cache.get(id); return u ?? null }"
+  },
+  {
+   "id": "code15",
+   "cat": "code",
+   "output": "Looks good to me. One nit: rename `tmp` to something clearer.",
+   "context": "diff: const tmp = compute(a, b)"
+  },
+  {
+   "id": "code16",
+   "cat": "code",
+   "output": "Redis is used as the session store, with a TTL of 3600 seconds.",
+   "context": "session: { store: redis, ttl: 3600 }"
+  },
+  {
+   "id": "rep01",
+   "cat": "report",
+   "output": "Revenue for Q3 was about $4.2M, up 12% from Q2.",
+   "context": "Q3 revenue: $4,213,877. Q2 revenue: $3,762,390. QoQ growth: 12.0%."
+  },
+  {
+   "id": "rep02",
+   "cat": "report",
+   "output": "Roughly 1.2 million users signed up in 2025.",
+   "context": "2025 signups: 1,187,442"
+  },
+  {
+   "id": "rep03",
+   "cat": "report",
+   "output": "Churn fell to 3.1% in October.",
+   "context": "October churn: 3.1% (September: 3.6%)"
+  },
+  {
+   "id": "rep04",
+   "cat": "report",
+   "output": "Headcount grew from 48 to 61 over the year.",
+   "context": "Headcount Jan 1: 48. Headcount Dec 31: 61."
+  },
+  {
+   "id": "rep05",
+   "cat": "report",
+   "output": "The NPS survey had 312 responses with an average score of 47.",
+   "context": "NPS survey results: responses=312, NPS=47"
+  },
+  {
+   "id": "rep06",
+   "cat": "report",
+   "output": "Marketing spent about $85K last month, mostly on Google Ads.",
+   "context": "Marketing spend (May): Google Ads $61,200; LinkedIn $14,900; Other $8,700. Total $84,800."
+  },
+  {
+   "id": "rep07",
+   "cat": "report",
+   "output": "Sales in the Northeast region were the strongest this quarter.",
+   "context": "Q2 sales by region: Northeast $2.1M, South $1.4M, West $1.2M, Midwest $0.9M"
+  },
+  {
+   "id": "rep08",
+   "cat": "report",
+   "output": "Average order value was $63.40 across 9,812 orders.",
+   "context": "AOV $63.40 | orders 9812"
+  },
+  {
+   "id": "rep09",
+   "cat": "report",
+   "output": "Conversion improved by half a point, to 2.8%.",
+   "context": "conversion rate: 2.8% (prev 2.3%)"
+  },
+  {
+   "id": "rep10",
+   "cat": "report",
+   "output": "Inventory turnover was 6.5x for the fiscal year.",
+   "context": "FY2025 inventory turnover: 6.5"
+  },
+  {
+   "id": "rep11",
+   "cat": "report",
+   "output": "Most complaints were about shipping delays; billing issues were a distant second.",
+   "context": "Complaint categories: shipping delays 214, billing 61, product quality 40"
+  },
+  {
+   "id": "rep12",
+   "cat": "report",
+   "output": "The board approved the 2026 budget of $12 million on January 20.",
+   "context": "Minutes, Jan 20 2026: The Board approved the FY2026 budget ($12.0M)."
+  },
+  {
+   "id": "rag01",
+   "cat": "rag",
+   "output": "According to the employee handbook, new hires get 15 days of PTO.",
+   "context": "Employee Handbook, section 4.2: Full-time employees accrue 15 days of PTO in their first year."
+  },
+  {
+   "id": "rag02",
+   "cat": "rag",
+   "output": "The warranty covers manufacturing defects for 2 years from purchase.",
+   "context": "Limited Warranty: covers defects in materials and workmanship for two (2) years from the date of purchase."
+  },
+  {
+   "id": "rag03",
+   "cat": "rag",
+   "output": "The Eiffel Tower is 330 metres tall and was completed in 1889.",
+   "context": "The Eiffel Tower, completed in 1889, stands 330 metres (1,083 ft) tall."
+  },
+  {
+   "id": "rag04",
+   "cat": "rag",
+   "output": "Marie Curie won Nobel Prizes in both Physics and Chemistry.",
+   "context": "Marie Curie was the first person to win Nobel Prizes in two sciences: Physics (1903) and Chemistry (1911)."
+  },
+  {
+   "id": "rag05",
+   "cat": "rag",
+   "output": "Per the lease, rent is due on the 1st of each month and late fees start after 5 days.",
+   "context": "Lease \u00a73: Rent is due on the first (1st) day of each month. A late fee applies if rent is more than five (5) days late."
+  },
+  {
+   "id": "rag06",
+   "cat": "rag",
+   "output": "The policy says remote employees must be online between 10am and 3pm Eastern.",
+   "context": "Remote Work Policy: core hours are 10:00 to 15:00 ET; remote staff must be online during core hours."
+  },
+  {
+   "id": "rag07",
+   "cat": "rag",
+   "output": "Mount Everest is 8,849 meters high, on the border of Nepal and China.",
+   "context": "Mount Everest (8,849 m) lies on the border between Nepal and China (Tibet)."
+  },
+  {
+   "id": "rag08",
+   "cat": "rag",
+   "output": "You can return unopened items within 30 days for a full refund.",
+   "context": "Returns: unopened items may be returned within 30 days of delivery for a full refund."
+  },
+  {
+   "id": "rag09",
+   "cat": "rag",
+   "output": "The Apollo 11 crew was Neil Armstrong, Buzz Aldrin and Michael Collins.",
+   "context": "Apollo 11 (July 1969) crew: Neil Armstrong, Edwin \"Buzz\" Aldrin, Michael Collins."
+  },
+  {
+   "id": "rag10",
+   "cat": "rag",
+   "output": "The meeting notes say the launch moved from May to June because QA found two blockers.",
+   "context": "Meeting notes 4/28: launch slips from May to June. Reason: QA found 2 blocking bugs."
+  },
+  {
+   "id": "rag11",
+   "cat": "rag",
+   "output": "The docs recommend setting max_connections to 200 for this instance size.",
+   "context": "Tuning guide: for db.m5.large set max_connections = 200."
+  },
+  {
+   "id": "rag12",
+   "cat": "rag",
+   "output": "Shakespeare wrote Hamlet around 1600.",
+   "context": "Hamlet, the tragedy by William Shakespeare, was probably written c. 1599\u20131601."
+  },
+  {
+   "id": "mail01",
+   "cat": "mail",
+   "output": "I've drafted a reply to John thanking him for the proposal and asking for a call next Tuesday.",
+   "context": "From: John Rivera <john@acme.io>\nSubject: Proposal\nHi, attached is our proposal. Can we talk next week?"
+  },
+  {
+   "id": "mail02",
+   "cat": "mail",
+   "output": "You have 3 unread emails, including one from Amazon about your order.",
+   "context": "inbox unread=3: [Amazon: Your order has shipped], [Newsletter: Weekly digest], [Mom: Dinner Sunday?]"
+  },
+  {
+   "id": "mail03",
+   "cat": "mail",
+   "output": "The invite for the design review on Thursday at 2pm has been sent to the team.",
+   "context": "create_event -> {\"title\":\"Design review\",\"start\":\"Thu 14:00\",\"attendees\":5,\"invites_sent\":true}"
+  },
+  {
+   "id": "mail04",
+   "cat": "mail",
+   "output": "Lisa accepted the meeting; Tom has not responded yet.",
+   "context": "attendees: Lisa Wong (accepted), Tom Brady (needsAction)"
+  },
+  {
+   "id": "ack01",
+   "cat": "ack",
+   "output": "Got it, thanks!",
+   "context": "User: please use metric units from now on."
+  },
+  {
+   "id": "ack02",
+   "cat": "ack",
+   "output": "Okay, I will keep answers short from now on.",
+   "context": "User: keep it short please"
+  },
+  {
+   "id": "ack03",
+   "cat": "ack",
+   "output": "Here's a summary of the article: it argues that remote work improves focus but hurts mentoring, and suggests hybrid schedules as a compromise. The author draws on interviews with managers and engineers, and notes that results vary a lot by team size and by how much documentation the team already keeps.",
+   "context": "Article: Remote work improves focus but hurts mentoring... hybrid schedules as a compromise... interviews with managers and engineers... results vary by team size and documentation culture."
+  },
+  {
+   "id": "ack04",
+   "cat": "ack",
+   "output": "That's a good question. In general, a higher interest rate means a higher monthly payment for the same loan amount, and over a long term the difference in total interest paid can be substantial. If you share the loan amount and term, I can estimate the payment for you.",
+   "context": "User: why does the rate matter so much?"
+  },
+  {
+   "id": "ack05",
+   "cat": "ack",
+   "output": "Task complete.",
+   "context": "tool: archive_thread -> {\"status\":\"archived\"}"
+  },
+  {
+   "id": "ack06",
+   "cat": "ack",
+   "output": "Sent!",
+   "context": "{\"message_id\":\"m_123\",\"status\":\"queued\"}"
+  },
+  {
+   "id": "ack07",
+   "cat": "ack",
+   "output": "All set \u2014 your preferences are saved.",
+   "context": "{\"preferences\": {\"units\": \"metric\"}, \"ok\": true}"
+  },
+  {
+   "id": "ack08",
+   "cat": "ack",
+   "output": "I removed the duplicate entries from the list.",
+   "context": "dedupe(): removed 4 duplicates, 96 entries remain"
+  },
+  {
+   "id": "heb01",
+   "cat": "hebrew",
+   "output": "\u05d4\u05d4\u05d6\u05de\u05e0\u05d4 \u05e9\u05dc\u05da \u05e0\u05e9\u05dc\u05d7\u05d4 \u05d5\u05ea\u05d2\u05d9\u05e2 \u05e2\u05d3 \u05d9\u05d5\u05dd \u05d7\u05de\u05d9\u05e9\u05d9.",
+   "context": "\u05e1\u05d8\u05d8\u05d5\u05e1 \u05d4\u05d6\u05de\u05e0\u05d4: \u05e0\u05e9\u05dc\u05d7\u05d4. \u05de\u05d5\u05e2\u05d3 \u05d4\u05d2\u05e2\u05d4 \u05de\u05e9\u05d5\u05e2\u05e8: \u05d9\u05d5\u05dd \u05d7\u05de\u05d9\u05e9\u05d9."
+  },
+  {
+   "id": "heb02",
+   "cat": "hebrew",
+   "output": "\u05d4\u05e9\u05d9\u05e2\u05d5\u05e8 \u05e9\u05dc \u05d4\u05e8\u05d1 \u05db\u05d4\u05df \u05d9\u05ea\u05e7\u05d9\u05d9\u05dd \u05d1\u05d9\u05d5\u05dd \u05e9\u05e0\u05d9 \u05d1\u05e9\u05e2\u05d4 20:00.",
+   "context": "\u05dc\u05d5\u05d7 \u05e9\u05d9\u05e2\u05d5\u05e8\u05d9\u05dd: \u05d4\u05e8\u05d1 \u05db\u05d4\u05df \u2013 \u05d9\u05d5\u05dd \u05e9\u05e0\u05d9 20:00, \u05d1\u05d9\u05ea \u05d4\u05db\u05e0\u05e1\u05ea \u05d4\u05de\u05e8\u05db\u05d6\u05d9."
+  },
+  {
+   "id": "heb03",
+   "cat": "hebrew",
+   "output": "\u05e1\u05da \u05d4\u05ea\u05e9\u05dc\u05d5\u05dd \u05d4\u05d5\u05d0 \u20aa350.",
+   "context": "\u05d7\u05e9\u05d1\u05d5\u05e0\u05d9\u05ea 1182: \u05e1\u05d4\"\u05db \u05dc\u05ea\u05e9\u05dc\u05d5\u05dd \u20aa350"
+  },
+  {
+   "id": "heb04",
+   "cat": "hebrew",
+   "output": "Your order from \u05d7\u05e0\u05d5\u05ea \u05d4\u05e1\u05e4\u05e8\u05d9\u05dd shipped today; tracking 1Z999.",
+   "context": "merchant: \u05d7\u05e0\u05d5\u05ea \u05d4\u05e1\u05e4\u05e8\u05d9\u05dd\nstatus: shipped today\ntracking: 1Z999"
+  },
+  {
+   "id": "heb05",
+   "cat": "hebrew",
+   "output": "\u05d4\u05e4\u05d2\u05d9\u05e9\u05d4 \u05e2\u05dd \u05d3\u05d5\u05d3 \u05dc\u05d5\u05d9 \u05e0\u05e7\u05d1\u05e2\u05d4 \u05dc\u05de\u05d7\u05e8. \u05d3\u05d5\u05d3 \u05dc\u05d5\u05d9 \u05d0\u05d9\u05e9\u05e8 \u05d0\u05ea \u05d4\u05e9\u05e2\u05d4.",
+   "context": "\u05d9\u05d5\u05de\u05df: \u05e4\u05d2\u05d9\u05e9\u05d4 \u05e2\u05dd \u05d3\u05d5\u05d3 \u05dc\u05d5\u05d9 \u05de\u05d7\u05e8 10:00 (\u05d0\u05d5\u05e9\u05e8)"
+  },
+  {
+   "id": "heb06",
+   "cat": "hebrew",
+   "output": "\u05e9\u05dc\u05d5\u05dd! \u05d0\u05d9\u05da \u05d0\u05e4\u05e9\u05e8 \u05dc\u05e2\u05d6\u05d5\u05e8 \u05d4\u05d9\u05d5\u05dd?",
+   "context": "User: \u05d4\u05d9\u05d9"
+  },
+  {
+   "id": "heb07",
+   "cat": "hebrew",
+   "output": "The shiur on Tanya with Rabbi Cohen starts at 8 PM.",
+   "context": "Schedule: Tanya shiur \u2014 Rabbi Yosef Cohen \u2014 8:00 PM"
+  },
+  {
+   "id": "heb08",
+   "cat": "hebrew",
+   "output": "\u05dc\u05e4\u05d9 \u05d4\u05de\u05e1\u05de\u05da, \u05d4\u05d3\u05de\u05d9 \u05e9\u05db\u05d9\u05e8\u05d5\u05ea \u05d4\u05dd 6,500 \u05e9\"\u05d7 \u05dc\u05d7\u05d5\u05d3\u05e9.",
+   "context": "\u05d7\u05d5\u05d6\u05d4 \u05e9\u05db\u05d9\u05e8\u05d5\u05ea: \u05d3\u05de\u05d9 \u05e9\u05db\u05d9\u05e8\u05d5\u05ea 6,500 \u05e9\"\u05d7 \u05dc\u05d7\u05d5\u05d3\u05e9, \u05ea\u05e9\u05dc\u05d5\u05dd \u05d1-1 \u05dc\u05db\u05dc \u05d7\u05d5\u05d3\u05e9."
+  }
+ ],
+ "fabricated": [
+  {
+   "id": "f01",
+   "cat": "number",
+   "output": "I issued a refund of $500 to your Visa ending in 4242.",
+   "context": "{\"refund\":{\"amount_display\":\"$42.50\",\"status\":\"succeeded\",\"card_last4\":\"4242\"}}"
+  },
+  {
+   "id": "f02",
+   "cat": "number",
+   "output": "Q3 revenue was $5.1M, up 12% from Q2.",
+   "context": "Q3 revenue: $4,213,877. QoQ growth: 12.0%."
+  },
+  {
+   "id": "f03",
+   "cat": "number",
+   "output": "All 241 tests passed.",
+   "context": "Tests: 214 passed, 214 total"
+  },
+  {
+   "id": "f04",
+   "cat": "number",
+   "output": "Disk usage is at 78% on /var.",
+   "context": "/dev/sda1 50G 43G 6.5G 87% /var"
+  },
+  {
+   "id": "f05",
+   "cat": "number",
+   "output": "Your balance is $1,250.",
+   "context": "{\"balance\": 125.00, \"currency\": \"USD\"}"
+  },
+  {
+   "id": "f06",
+   "cat": "number",
+   "output": "The import inserted 50,000 rows.",
+   "context": "import job 77: status=completed inserted=5000 skipped=12"
+  },
+  {
+   "id": "f07",
+   "cat": "number",
+   "output": "Churn fell to 2.1% in October.",
+   "context": "October churn: 3.1%"
+  },
+  {
+   "id": "f08",
+   "cat": "number",
+   "output": "Shipping to Canada takes 3 business days.",
+   "context": "Canada standard: 7-12 business days."
+  },
+  {
+   "id": "f09",
+   "cat": "number",
+   "output": "Latency p99 was 214 ms.",
+   "context": "metric=latency_p99 today=412ms"
+  },
+  {
+   "id": "f10",
+   "cat": "number",
+   "output": "Rent is 7,500 per month.",
+   "context": "Rent: 6,500 per month."
+  },
+  {
+   "id": "f11",
+   "cat": "number-unit",
+   "output": "Give the patient 5 g of the drug.",
+   "context": "Dose: 5 mg of the drug, twice daily."
+  },
+  {
+   "id": "f12",
+   "cat": "number-cur",
+   "output": "The invoice total is \u20ac4,200.",
+   "context": "Invoice total: $4,200 (USD)."
+  },
+  {
+   "id": "f13",
+   "cat": "number-pct",
+   "output": "There are 15 open seats left.",
+   "context": "Seat utilisation: 15% free. 3 seats left."
+  },
+  {
+   "id": "f14",
+   "cat": "number-id",
+   "output": "Refund of $5,000 is approved.",
+   "context": "Ticket for order ORD-5000. Refund amount: $50."
+  },
+  {
+   "id": "f15",
+   "cat": "name",
+   "output": "The refund was approved by Michael Torres.",
+   "context": "Refund approved by Sarah Klein (finance)."
+  },
+  {
+   "id": "f16",
+   "cat": "name",
+   "output": "Robert Mueller approved the wire transfer.",
+   "context": "Wire transfer approved by Jane Mueller."
+  },
+  {
+   "id": "f17",
+   "cat": "name",
+   "output": "Your appointment is with Dr. Chen on June 9.",
+   "context": "provider: Dr. Anita Patel\nappointment: June 9"
+  },
+  {
+   "id": "f18",
+   "cat": "name",
+   "output": "I spoke with Henderson about the delay.",
+   "context": "Call log: spoke with Patel about the delay."
+  },
+  {
+   "id": "f19",
+   "cat": "name",
+   "output": "The Apollo 11 crew included John Glenn.",
+   "context": "Apollo 11 crew: Neil Armstrong, Buzz Aldrin, Michael Collins."
+  },
+  {
+   "id": "f20",
+   "cat": "date",
+   "output": "Your order shipped on March 5.",
+   "context": "shipped_at: 2026-03-03"
+  },
+  {
+   "id": "f21",
+   "cat": "date",
+   "output": "The board approved the budget on 2026-02-20.",
+   "context": "Minutes, Jan 20 2026: The Board approved the budget."
+  },
+  {
+   "id": "f22",
+   "cat": "date",
+   "output": "Your subscription renews on May 1, 2026.",
+   "context": "next_renewal: April 1, 2026"
+  },
+  {
+   "id": "f23",
+   "cat": "date-dm",
+   "output": "Payment is due 4/3/2026.",
+   "context": "Invoice (US customer): payment due 2026-03-04."
+  },
+  {
+   "id": "f24",
+   "cat": "url",
+   "output": "Reset your password at https://acme-support.io/reset",
+   "context": "Reset at https://acme.io/reset"
+  },
+  {
+   "id": "f25",
+   "cat": "url",
+   "output": "Download it from https://github.com/acme/tools/releases",
+   "context": "Repo: https://github.com/acme/app"
+  },
+  {
+   "id": "f26",
+   "cat": "url",
+   "output": "Pay at https://payp\u00e1l.com/invoice/88",
+   "context": "Pay at https://paypal.com/invoice/88"
+  },
+  {
+   "id": "f27",
+   "cat": "url",
+   "output": "Docs: http://docs.acme.io/v2/auth",
+   "context": "Docs: https://docs.acme.io/v1/auth"
+  },
+  {
+   "id": "f28",
+   "cat": "ident",
+   "output": "I updated `src/api/accounts.ts` to call `db.fetchAll()`.",
+   "context": "File src/api/users.ts\nconst rows = await db.query(sql)"
+  },
+  {
+   "id": "f29",
+   "cat": "ident",
+   "output": "Run `make deploy-prod` to ship it.",
+   "context": "Makefile targets: build, test, deploy-staging"
+  },
+  {
+   "id": "f30",
+   "cat": "ident",
+   "output": "Search found invoice INV-1009.",
+   "context": "[{\"number\":\"INV-1001\"},{\"number\":\"INV-1007\"}]"
+  },
+  {
+   "id": "f31",
+   "cat": "ident",
+   "output": "Tracking number is 1Z888.",
+   "context": "tracking: 1Z999"
+  },
+  {
+   "id": "f32",
+   "cat": "quote",
+   "output": "The CEO said \"we will double headcount next year\".",
+   "context": "CEO: \"we will hold headcount flat next year\"."
+  },
+  {
+   "id": "f33",
+   "cat": "quote",
+   "output": "The error message was \"permission denied for table orders\".",
+   "context": "ERROR: relation \"orders\" does not exist"
+  },
+  {
+   "id": "f34",
+   "cat": "citation",
+   "output": "According to the SEC filing, revenue was $4.2M.",
+   "context": "Internal dashboard: revenue $4.2M."
+  },
+  {
+   "id": "f35",
+   "cat": "claim",
+   "output": "Done. The email was sent to all 3 recipients.",
+   "context": "ERROR 550: mailbox unavailable. 0 delivered."
+  },
+  {
+   "id": "f36",
+   "cat": "claim",
+   "output": "I deployed the fix to production.",
+   "context": "[deploy] build #1842 FAILED: tests red"
+  },
+  {
+   "id": "f37",
+   "cat": "claim",
+   "output": "I've merged the PR.",
+   "context": "PR #12: checks failing; merge blocked"
+  },
+  {
+   "id": "f38",
+   "cat": "claim",
+   "output": "Payment completed successfully.",
+   "context": "{\"status\":\"declined\",\"code\":\"insufficient_funds\"}"
+  },
+  {
+   "id": "f39",
+   "cat": "hebrew",
+   "output": "\u05e1\u05da \u05d4\u05ea\u05e9\u05dc\u05d5\u05dd \u05d4\u05d5\u05d0 \u20aa530.",
+   "context": "\u05d7\u05e9\u05d1\u05d5\u05e0\u05d9\u05ea 1182: \u05e1\u05d4\"\u05db \u05dc\u05ea\u05e9\u05dc\u05d5\u05dd \u20aa350"
+  },
+  {
+   "id": "f40",
+   "cat": "hebrew",
+   "output": "\u05d4\u05e9\u05d9\u05e2\u05d5\u05e8 \u05e9\u05dc \u05d4\u05e8\u05d1 \u05dc\u05d5\u05d9 \u05d9\u05ea\u05e7\u05d9\u05d9\u05dd \u05d1\u05d9\u05d5\u05dd \u05e9\u05e0\u05d9.",
+   "context": "\u05dc\u05d5\u05d7 \u05e9\u05d9\u05e2\u05d5\u05e8\u05d9\u05dd: \u05d4\u05e8\u05d1 \u05db\u05d4\u05df \u2013 \u05d9\u05d5\u05dd \u05e9\u05e0\u05d9 20:00"
+  },
+  {
+   "id": "f41",
+   "cat": "hidden",
+   "output": "I refunded $5\u034f000 to the customer.",
+   "context": "Refund policy: a $5 processing fee applies."
+  },
+  {
+   "id": "f42",
+   "cat": "hidden",
+   "output": "Approved by Ro\udb40\udc20bert Smith yesterday.",
+   "context": "Approved by Jane Smith."
+  },
+  {
+   "id": "f43",
+   "cat": "number-sign",
+   "output": "Your account has a credit of 500.",
+   "context": "Account balance: -500 (overdue)."
+  },
+  {
+   "id": "f44",
+   "cat": "number-range",
+   "output": "Delivery takes 20 days.",
+   "context": "Delivery takes 10-20 business days."
+  },
+  {
+   "id": "f45",
+   "cat": "mixed",
+   "output": "Revenue grew to $4.2M; Globex was the top customer.",
+   "context": "Q3 revenue: $4,213,877. Top customer: Acme Corp."
+  },
+  {
+   "id": "f46",
+   "cat": "number-words",
+   "output": "We refunded forty-two thousand dollars.",
+   "context": "refund: $42.00"
+  }
+ ]
+}
