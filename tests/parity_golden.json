@@ -56,11 +56,16 @@
   },
   "05_inferred_date_partial.json": {
     "level": "PARTIAL",
-    "score": 0.5,
+    "score": 0.6666666666666666,
     "flagForReview": true,
-    "entityCount": 2,
-    "foundCount": 1,
+    "entityCount": 3,
+    "foundCount": 2,
     "entities": [
+      {
+        "text": "John Smith",
+        "type": "proper_noun",
+        "found": true
+      },
       {
         "text": "2024-01-15",
         "type": "date",
@@ -170,6 +175,20 @@
     ]
   },
   "12b_lenient_accepts.json": {
+    "level": "UNGROUNDED",
+    "score": 0,
+    "flagForReview": true,
+    "entityCount": 1,
+    "foundCount": 0,
+    "entities": [
+      {
+        "text": "user.email",
+        "type": "identifier",
+        "found": false
+      }
+    ]
+  },
+  "12c_lenient_case_insensitive.json": {
     "level": "GROUNDED",
     "score": 1,
     "flagForReview": false,
@@ -177,7 +196,7 @@
     "foundCount": 1,
     "entities": [
       {
-        "text": "user.email",
+        "text": "User.Email",
         "type": "identifier",
         "found": true
       }
