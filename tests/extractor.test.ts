@@ -189,9 +189,17 @@ describe('extractor: proper_noun', () => {
     expect(pns).toContain('New York City')
   })
 
-  it('filters multi-word at sentence start', () => {
+  // 0.2.0 (F04): a sentence-initial multi-word name followed by prose IS a name
+  // ("John Smith approved the wire." used to slip through unchecked). Title-case
+  // headings are still filtered.
+  it('extracts multi-word at sentence start when prose follows (F04)', () => {
     const pns = find('New York City is great.', 'proper_noun')
-    expect(pns).not.toContain('New York City')
+    expect(pns).toContain('New York City')
+  })
+
+  it('filters title-case headings at sentence start (F04)', () => {
+    expect(find('Next Steps\nPlease review the plan.', 'proper_noun')).toEqual([])
+    expect(find('Task Complete.', 'proper_noun')).toEqual([])
   })
 
   it('extracts single capitalized when appearing 2+ times', () => {
@@ -199,9 +207,15 @@ describe('extractor: proper_noun', () => {
     expect(pns.filter(p => p === 'Alice').length).toBe(2)
   })
 
-  it('does not extract single-occurrence capitalized words', () => {
+  // 0.2.0 (F04): a single capitalised word mid-sentence is extracted even once
+  // ("approved by Henderson"); a single sentence-initial word still needs 2+.
+  it('extracts a single-occurrence capitalized word mid-sentence (F04)', () => {
     const pns = find('I met Charles once.', 'proper_noun')
-    expect(pns).not.toContain('Charles')
+    expect(pns).toContain('Charles')
+  })
+
+  it('does not extract a single-occurrence capitalized word at sentence start', () => {
+    expect(find('Charles left early.', 'proper_noun')).not.toContain('Charles')
   })
 
   it('skips stopwords even when capitalized', () => {
@@ -251,8 +265,11 @@ describe('extractor: empty and edge cases', () => {
   it('empty stopword override disables filtering for proper_noun', () => {
     const empty = new Set<string>()
     const pns = extract('The The The And And things go.', empty).filter(e => e.type === 'proper_noun')
-    // With no stopwords, "The" (3+ occurrences) becomes a proper noun
-    expect(pns.some(e => e.text === 'The')).toBe(true)
+    // With no stopwords nothing is filtered. 0.2.0 (F04): the sentence-initial
+    // capitalised run followed by prose is one name span (0.1.1 emitted "The").
+    expect(pns.map(e => e.text)).toEqual(['The The The And And'])
+    // with the built-in list the same run yields nothing
+    expect(extract('The The The And And things go.', sw).filter(e => e.type === 'proper_noun')).toEqual([])
   })
 
   it('produces sane output on a mixed paragraph', () => {

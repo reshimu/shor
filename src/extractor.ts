@@ -1,4 +1,5 @@
-import type { EntityType, RawEntity } from './types.js'
+import type { DateKey, EntityType, RawEntity } from './types.js'
+import { isWordAt, isUpperU, isLowerU, DEFAULT_STOPWORDS, FUNCTION_WORDS } from './utils.js'
 
 // Priority for overlap resolution: when two candidates overlap and one is not
 // strictly contained in the other, the higher-priority span wins. Ties broken
@@ -30,13 +31,33 @@ const KNOWN_TLDS = new Set([
   'tech', 'so', 'xyz', 'site', 'cloud', 'page',
 ])
 
+// HARDENING(F16): every bounded quantifier below uses this cap. An unbounded
+// `[^)]*` / `[^}]+` / `[^\]]+` restarted at every offset of "a(a(a(…" and made
+// the scan quadratic (14–16 s on 200 KB).
+const SPAN = 256
+
 interface PriorityCandidate extends RawEntity {
   priority: number
+}
+
+/** A numeric token from the shared tokenizer (output extraction and context index). */
+export type NumberToken = RawEntity & { key: string | null; percent: boolean; unit: boolean }
+/** A spelled-out English cardinal. */
+export type NumberWordToken = RawEntity & { key: string; percent: boolean; words: true }
+/** A calendar / relative date with its canonical keys. */
+export type DateToken = RawEntity & { keys: DateKey[] }
+/** Canonical URL parts. */
+export interface CanonUrl {
+  host: string
+  path: string
+  query: string
+  frag: string
 }
 
 export function extract(
   output: string,
   stopwords: ReadonlySet<string>,
+  functionWords: ReadonlySet<string> = FUNCTION_WORDS,
 ): RawEntity[] {
   if (output.length === 0) return []
 
@@ -47,7 +68,7 @@ export function extract(
   collect(candidates, scanIdentifiers(output))
   collect(candidates, scanDates(output))
   collect(candidates, scanNumbers(output))
-  collect(candidates, scanProperNouns(output, stopwords))
+  collect(candidates, scanProperNouns(output, stopwords, functionWords))
 
   applyDateNumberTiebreaker(candidates, output)
   return resolveOverlaps(candidates)
@@ -63,9 +84,39 @@ function collect(into: PriorityCandidate[], items: RawEntity[]): void {
 // Scanners — each emits candidates of one type, in document order.
 // ────────────────────────────────────────────────────────────────────────────
 
-function scanUrls(s: string): RawEntity[] {
+const URL_TRAILING = /[.,;:!?)\]]/
+
+// HARDENING(F12): canonical URL parts, used to compare URLs on BOTH sides
+// (output entity vs URLs scanned from the context) instead of raw substring.
+// Scheme and a leading "www." are ignored, host is lowercased, the query is
+// compared as a sorted parameter list, a trailing slash is dropped.
+export function canonUrl(text: string): CanonUrl {
+  let t = text.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
+  let frag = ''
+  const h = t.indexOf('#')
+  if (h !== -1) {
+    frag = t.slice(h + 1)
+    t = t.slice(0, h)
+  }
+  let query = ''
+  const q = t.indexOf('?')
+  if (q !== -1) {
+    query = t.slice(q + 1).split('&').filter(p => p !== '').sort().join('&')
+    t = t.slice(0, q)
+  }
+  const slash = t.indexOf('/')
+  let host = slash === -1 ? t : t.slice(0, slash)
+  let path = slash === -1 ? '' : t.slice(slash)
+  // userinfo: "https://paypal.com@evil.io/" is a URL on evil.io
+  const at = host.lastIndexOf('@')
+  if (at !== -1) host = host.slice(at + 1)
+  host = host.toLowerCase().replace(/^www\./, '').replace(/\.$/, '')
+  while (path.endsWith('/')) path = path.slice(0, -1)
+  return { host, path, query, frag }
+}
+
+export function scanUrls(s: string): RawEntity[] {
   const out: RawEntity[] = []
-  const TRAILING = /[.,;:!?)\]]/
 
   // http(s)://...
   const protoRe = /https?:\/\/[^\s<>"'`)\]]+/gi
@@ -73,55 +124,112 @@ function scanUrls(s: string): RawEntity[] {
     if (m.index === undefined) continue
     const start = m.index
     let end = start + m[0].length
-    while (end > start && TRAILING.test(s.charAt(end - 1))) end--
+    while (end > start && URL_TRAILING.test(s.charAt(end - 1))) end--
     out.push({ text: s.slice(start, end), type: 'url', start, end })
   }
 
   // Bare-domain forms: require either a slash path or a known TLD ending.
-  const bareRe = /\b([a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}(?:\/[^\s<>"'`)\]]*)?/gi
-  for (const m of s.matchAll(bareRe)) {
+  // HARDENING(F16): the original `\b([a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}`
+  // has a nested quantifier that backtracks catastrophically on "a-a-a-a-…" and
+  // "a.a.a.a…" (>20 s on 200 KB). Replaced by one linear run-matcher plus label
+  // validation in code. The containment test against protocol URLs was
+  // O(urls²); it is now a single forward pointer.
+  const runRe = /[a-z0-9][a-z0-9.\-]*(?:\/[^\s<>"'`)\]]*)?/gi
+  const nProto = out.length
+  let p = 0
+  for (const m of s.matchAll(runRe)) {
     if (m.index === undefined) continue
     const start = m.index
-    let end = start + m[0].length
-    while (end > start && TRAILING.test(s.charAt(end - 1))) end--
+    if (isWordAt(s, start - 1)) continue // must begin at a token boundary
+    const run = m[0]
+    const slash = run.indexOf('/')
+    let host = slash === -1 ? run : run.slice(0, slash)
+    let withPath = slash !== -1
+    // drop trailing junk / labels until the host ends in an all-letter TLD
+    const labels = host.split('.')
+    let dropped = false
+    while (labels.length > 0 && !/^[a-z]{2,}$/i.test(labels[labels.length - 1]!)) {
+      labels.pop()
+      dropped = true
+    }
+    if (dropped) withPath = false
+    if (labels.length < 2) continue
+    if (!labels.every(l => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(l))) continue
+    host = labels.join('.')
+    let end = start + (withPath ? run.length : host.length)
+    while (end > start && URL_TRAILING.test(s.charAt(end - 1))) end--
     const text = s.slice(start, end)
     const hasPath = text.includes('/')
     const tld = text.split('/')[0]!.split('.').pop()!.toLowerCase()
     if (!hasPath && !KNOWN_TLDS.has(tld)) continue
     // Skip if this overlaps with a protocol URL already captured.
-    if (out.some(u => u.start <= start && u.end >= end)) continue
+    while (p < nProto && out[p]!.end < end) p++
+    if (p < nProto && out[p]!.start <= start && out[p]!.end >= end) continue
     out.push({ text, type: 'url', start, end })
   }
   return out
 }
 
+// HARDENING(F07): typographic quote pairs. LLM output routinely uses curly
+// quotes; the original scanner only knew the three ASCII delimiters, so a
+// fabricated “quotation” was never extracted (→ INDETERMINATE, unflagged).
+const QUOTE_CLOSERS: Readonly<Record<string, string>> = {
+  '"': '"', "'": "'", '`': '`',
+  '“': '”', '‘': '’', '«': '»', '„': '“”', '「': '」', '『': '』', '״': '״',
+}
+
+function isHebrewAt(s: string, i: number): boolean {
+  const cc = s.charCodeAt(i)
+  return cc >= 0x05d0 && cc <= 0x05ea
+}
+
 function scanQuotedStrings(s: string): RawEntity[] {
   const out: RawEntity[] = []
-  const openers: Record<string, string> = { '"': '"', "'": "'", '`': '`' }
   let i = 0
   while (i < s.length) {
     const c = s.charAt(i)
-    if (!(c in openers)) { i++; continue }
-
-    // Apostrophe-in-contraction guard: `'` preceded by a word char (e.g. "I'll")
-    // is not a quote opener.
-    if (c === "'" && i > 0 && isWordChar(s.charAt(i - 1))) {
+    const closers = QUOTE_CLOSERS[c]
+    if (closers === undefined) {
       i++
       continue
     }
 
-    const close = openers[c]!
+    // Apostrophe-in-contraction guard: `'` preceded by a word char (e.g. "I'll")
+    // is not a quote opener.
+    // HARDENING(F03): word-char tests are Unicode-aware ("José's", "l'été").
+    if ((c === "'" || c === '‘') && i > 0 && isWordAt(s, i - 1)) {
+      i++
+      continue
+    }
+    // HARDENING(F03): a double quote between two Hebrew letters is the
+    // gershayim of an abbreviation (ד"ר, סה"כ, ש"ח), not a quotation mark.
+    if ((c === '"' || c === '״') && isHebrewAt(s, i - 1) && isHebrewAt(s, i + 1)) {
+      i++
+      continue
+    }
+
     let j = i + 1
     while (j < s.length) {
-      if (s.charAt(j) === '\\' && j + 1 < s.length) { j += 2; continue }
-      if (s.charAt(j) === close) {
+      const d = s.charAt(j)
+      if (d === '\\' && j + 1 < s.length) {
+        j += 2
+        continue
+      }
+      if (closers.includes(d)) {
         // For single quotes, an apostrophe inside a word (e.g. "don't") is not a
         // closer. Surrounded-by-word-chars → skip.
         if (
-          c === "'" &&
+          (d === "'" || d === '’') &&
           j > 0 && j + 1 < s.length &&
-          isWordChar(s.charAt(j - 1)) && isWordChar(s.charAt(j + 1))
-        ) { j++; continue }
+          isWordAt(s, j - 1) && isWordAt(s, j + 1)
+        ) {
+          j++
+          continue
+        }
+        if ((d === '"' || d === '״') && isHebrewAt(s, j - 1) && isHebrewAt(s, j + 1)) {
+          j++
+          continue
+        }
         break
       }
       j++
@@ -136,25 +244,20 @@ function scanQuotedStrings(s: string): RawEntity[] {
   return out
 }
 
-function isWordChar(c: string): boolean {
-  if (c === '_' || c === '$') return true
-  const cc = c.charCodeAt(0)
-  return (cc >= 48 && cc <= 57) || (cc >= 65 && cc <= 90) || (cc >= 97 && cc <= 122)
-}
-
 function scanCitations(s: string): RawEntity[] {
   const out: RawEntity[] = []
   const lower = s.toLowerCase()
+  // toLowerCase can change length for a few code points; offsets would drift.
+  const src = lower.length === s.length ? lower : s
 
   for (const phrase of CITATION_PHRASES) {
     let from = 0
-    while (from < lower.length) {
-      const idx = lower.indexOf(phrase, from)
+    while (from < src.length) {
+      const idx = src.indexOf(phrase, from)
       if (idx === -1) break
 
       // Word boundary before the phrase
-      const before = idx === 0 ? '' : s.charAt(idx - 1)
-      if (before !== '' && /\w/.test(before)) {
+      if (idx > 0 && isWordAt(s, idx - 1)) {
         from = idx + 1
         continue
       }
@@ -164,10 +267,12 @@ function scanCitations(s: string): RawEntity[] {
       while (t < s.length && /\s/.test(s.charAt(t))) t++
 
       // Collect up to 6 tokens, stopping at clause/sentence terminators.
+      // HARDENING(F16): also stop after SPAN characters so one citation can
+      // never swallow an arbitrarily long whitespace-free blob.
       let tokens = 0
       let inWord = false
       let endIdx = t
-      while (endIdx < s.length) {
+      while (endIdx < s.length && endIdx - t < SPAN) {
         if (isCitationStop(s, endIdx)) break
         const ch = s.charAt(endIdx)
         const isSp = /\s/.test(ch)
@@ -202,218 +307,725 @@ function isCitationStop(s: string, idx: number): boolean {
   if (ch === '.') {
     const prev = idx > 0 ? s.charAt(idx - 1) : ''
     const next = idx + 1 < s.length ? s.charAt(idx + 1) : ''
-    const isDecimal =
-      prev >= '0' && prev <= '9' && next >= '0' && next <= '9'
+    const isDecimal = prev >= '0' && prev <= '9' && next >= '0' && next <= '9'
     return !isDecimal
   }
   return false
 }
 
+const SLASH_WORDS: ReadonlySet<string> = new Set([
+  'and/or', 'either/or', 'he/she', 'his/her', 'him/her', 's/he', 'yes/no',
+  'n/a', 'w/o', 'i/o', 'on/off', 'true/false', 'input/output', 'read/write',
+  'client/server', 'pass/fail', 'km/h', 'tcp/ip', 'a/b',
+])
+const DOTTED_WORDS = /^(?:e\.g|i\.e|a\.m|p\.m|u\.s|u\.k|u\.s\.a|u\.n|ph\.d)$/i
+
+function isAsciiWord(c: string): boolean {
+  return c !== '' && /[A-Za-z0-9_]/.test(c)
+}
+
+// HARDENING(F16): linear replacement for
+//   /(?:\.{1,2}\/|\/)[a-zA-Z0-9_\-./]+|\b[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_\-./]+)+/g
+// whose second alternative re-scanned "a-a-a-a-…" from every hyphen. Each
+// maximal run of path characters is matched once and the start of the path
+// inside the run is computed in code (same leftmost-match result).
+function scanPaths(s: string, candidates: RawEntity[]): void {
+  const runRe = /[a-zA-Z0-9_\-./]+/g
+  for (const m of s.matchAll(runRe)) {
+    if (m.index === undefined) continue
+    const run = m[0]
+    const slash = run.indexOf('/')
+    if (slash === -1 || slash === run.length - 1) continue
+    const dot = slash === 0 ? -1 : run.lastIndexOf('.', slash - 1)
+    let p: number
+    if (slash === 0) {
+      p = 0
+    } else if (dot === slash - 1) {
+      // "./x" or "../x"
+      p = dot >= 1 && run.charAt(dot - 1) === '.' ? dot - 1 : dot
+    } else {
+      p = dot + 1
+      while (p < slash && !isAsciiWord(run.charAt(p))) p++
+    }
+    let text = run.slice(p)
+    // HARDENING(F11): a sentence-final period is not part of the path
+    // ("…in src/app." / "due 3/4/2026."), and purely numeric slash forms
+    // (fractions, dates) are not identifiers — dates are handled by scanDates.
+    while (text.length > 1 && text.endsWith('.')) text = text.slice(0, -1)
+    if (/^\d+(?:\/\d+)+$/.test(text)) continue
+    if (text.length < 2 || text === '/') continue
+    // HARDENING(F14): everyday slash words are not file paths.
+    if (SLASH_WORDS.has(text.toLowerCase())) continue
+    const start = m.index + p
+    candidates.push({ text, type: 'identifier', start, end: start + text.length })
+  }
+}
+
+// HARDENING(F25): alphanumeric codes (order ids, commit hashes, ticket keys):
+// "ORD12345", "a1b2c3d4". The original extracted only the digit runs inside
+// them ("2", "3", "4") and matched those as raw substrings.
+function scanCodes(s: string, candidates: RawEntity[]): void {
+  const tokRe = /[A-Za-z0-9_]+/g
+  for (const m of s.matchAll(tokRe)) {
+    if (m.index === undefined) continue
+    const t = m[0]
+    if (t.length < 3 || t.length > SPAN) continue
+    if (isWordAt(s, m.index - 1) || isWordAt(s, m.index + t.length)) continue
+    let digits = 0
+    let letters = 0
+    for (let k = 0; k < t.length; k++) {
+      const cc = t.charCodeAt(k)
+      if (cc >= 48 && cc <= 57) digits++
+      else if (cc !== 95) letters++
+    }
+    if (digits < 2 || letters < 1) continue
+    if (/^\d+[A-Za-z]+$/.test(t)) continue // number with glued unit: 500mg, 4th, 10x
+    if (/^(?:FY\d{2,4}|Q[1-4])$/.test(t)) continue // fiscal forms are dates
+    candidates.push({ text: t, type: 'identifier', start: m.index, end: m.index + t.length })
+  }
+}
+
+// HARDENING(F16): identifier head. The original `\\b[a-zA-Z_$][\\w$]*` could
+// start at every `$`/digit boundary of "$1$1$1…" and run to the end of the
+// text each time (>20 s on 200 KB). A look-behind pins the start to a real
+// token start and the length is bounded.
+const ID_START = `(?<![\\w$])[a-zA-Z_$][\\w$]{0,${SPAN}}`
+
 function scanIdentifiers(s: string): RawEntity[] {
   const candidates: RawEntity[] = []
+  const push = (re: RegExp): void => {
+    for (const m of s.matchAll(re)) {
+      if (m.index === undefined) continue
+      // HARDENING(F14): "e.g." / "i.e." / "U.S." are abbreviations, not
+      // dotted identifiers.
+      if (DOTTED_WORDS.test(m[0])) continue
+      candidates.push({ text: m[0], type: 'identifier', start: m.index, end: m.index + m[0].length })
+    }
+  }
 
   // Brace interpolation: ${...} or {ident} or {ident.path}
-  const interpRe = /\$\{[^}]+\}|\{[a-zA-Z_$][\w$.]*\}/g
-  for (const m of s.matchAll(interpRe)) {
-    if (m.index === undefined) continue
-    candidates.push({ text: m[0], type: 'identifier', start: m.index, end: m.index + m[0].length })
-  }
-
+  push(new RegExp(`\\$\\{[^}]{1,${SPAN}}\\}|\\{[a-zA-Z_$][\\w$.]{0,${SPAN}}\\}`, 'g'))
   // Dotted access (optionally with a call): foo.bar, foo.bar.baz(args)
-  const dottedRe = /\b[a-zA-Z_$][\w$]*(?:\.[a-zA-Z_$][\w$]*)+(?:\([^)]*\))?/g
-  for (const m of s.matchAll(dottedRe)) {
-    if (m.index === undefined) continue
-    candidates.push({ text: m[0], type: 'identifier', start: m.index, end: m.index + m[0].length })
-  }
-
+  push(new RegExp(`${ID_START}(?:\\.[a-zA-Z_$][\\w$]{0,${SPAN}})+(?:\\([^)]{0,${SPAN}}\\))?`, 'g'))
   // Generic syntax: Map<K, V>, Array<int>
-  const genericRe = /\b[A-Z][a-zA-Z0-9_$]*<[^<>]+>/g
-  for (const m of s.matchAll(genericRe)) {
-    if (m.index === undefined) continue
-    candidates.push({ text: m[0], type: 'identifier', start: m.index, end: m.index + m[0].length })
-  }
-
+  push(new RegExp(`(?<![\\w$])[A-Z][a-zA-Z0-9_$]{0,${SPAN}}<[^<>]{1,${SPAN}}>`, 'g'))
   // Bracketed access: arr[0], dict["k"], users[i].email
-  const bracketRe = /\b[a-zA-Z_$][\w$]*(?:\[[^\]]+\])+(?:\.[a-zA-Z_$][\w$]*)*/g
-  for (const m of s.matchAll(bracketRe)) {
-    if (m.index === undefined) continue
-    candidates.push({ text: m[0], type: 'identifier', start: m.index, end: m.index + m[0].length })
-  }
-
+  push(new RegExp(`${ID_START}(?:\\[[^\\]]{1,${SPAN}}\\])+(?:\\.[a-zA-Z_$][\\w$]{0,${SPAN}})*`, 'g'))
   // Slash-paths: src/lib/util.ts, /api/v1/users, ./relative/path.py
-  const pathRe = /(?:\.{1,2}\/|\/)[a-zA-Z0-9_\-./]+|\b[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_\-./]+)+/g
-  for (const m of s.matchAll(pathRe)) {
-    if (m.index === undefined) continue
-    const text = m[0]
-    // Skip pure number-slash patterns like "1/2"
-    if (/^\d+\/\d+$/.test(text)) continue
-    candidates.push({ text, type: 'identifier', start: m.index, end: m.index + text.length })
-  }
-
+  scanPaths(s, candidates)
   // Function call: foo(args)
-  const funcRe = /\b[a-zA-Z_$][\w$]*\([^)]*\)/g
-  for (const m of s.matchAll(funcRe)) {
-    if (m.index === undefined) continue
-    candidates.push({ text: m[0], type: 'identifier', start: m.index, end: m.index + m[0].length })
-  }
-
+  push(new RegExp(`${ID_START}\\([^)]{0,${SPAN}}\\)`, 'g'))
   // snake_case
-  const snakeRe = /\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g
-  for (const m of s.matchAll(snakeRe)) {
-    if (m.index === undefined) continue
-    candidates.push({ text: m[0], type: 'identifier', start: m.index, end: m.index + m[0].length })
-  }
-
+  push(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g)
   // camelCase / PascalCase with at least one internal upper→lower transition
-  const camelRe = /\b[a-z][a-z0-9]*(?:[A-Z][a-z0-9]+)+\b/g
-  for (const m of s.matchAll(camelRe)) {
-    if (m.index === undefined) continue
-    candidates.push({ text: m[0], type: 'identifier', start: m.index, end: m.index + m[0].length })
-  }
+  push(/\b[a-z][a-z0-9]*(?:[A-Z][a-z0-9]+)+\b/g)
+  scanCodes(s, candidates)
+  // version tags: v2.3.1
+  push(/\bv\d{1,6}(?:\.\d{1,6}){1,6}\b/gi)
 
   return candidates.filter(c => c.end - c.start >= 2)
 }
 
-function scanDates(s: string): RawEntity[] {
-  const out: RawEntity[] = []
-  const patterns: RegExp[] = [
-    /\b\d{4}-\d{2}-\d{2}\b/g,
-    /\b\d{4}-Q[1-4]\b/g,
-    /\bQ[1-4](?:\s+\d{4})?\b/g,
-    /\bFY\d{2,4}\b/g,
-    /\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2}(?:,?\s+\d{4})?\b/gi,
-    /\b\d{1,2}\/\d{1,2}\/\d{2,4}\b/g,
-    /\b\d+\s+(?:days?|weeks?|months?|years?|hours?|minutes?|seconds?)(?:\s+ago)?\b/gi,
-  ]
-  for (const re of patterns) {
-    for (const m of s.matchAll(re)) {
-      if (m.index === undefined) continue
-      out.push({ text: m[0], type: 'date', start: m.index, end: m.index + m[0].length })
+// ────────────────────────────────────────────────────────────────────────────
+// Dates
+// ────────────────────────────────────────────────────────────────────────────
+
+const MONTH_SRC =
+  '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)'
+const MONTH_PREFIXES: ReadonlyArray<string> = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
+
+function monthIndex(name: string): number {
+  const p = name.toLowerCase().slice(0, 3)
+  return MONTH_PREFIXES.indexOf(p) + 1
+}
+
+function validMD(m: number, d: number): boolean {
+  return m >= 1 && m <= 12 && d >= 1 && d <= 31
+}
+
+function fullYear(y: string): number {
+  if (y.length === 4) return parseInt(y, 10)
+  if (y.length === 2) {
+    const n = parseInt(y, 10)
+    return n >= 70 ? 1900 + n : 2000 + n
+  }
+  return NaN
+}
+
+// HARDENING(F11): every calendar date gets canonical keys ({y, m, d}; y null
+// when the text has no year) so that "3/4/2026", "March 4, 2026",
+// "4 March 2026", "March 4th, 2026" and "2026-03-04" compare equal whichever
+// side wrote which. The same scanner runs over the output and the context.
+// `ci` makes month names / fiscal forms case-insensitive (the lenient context
+// view is lowercased).
+export function scanDates(s: string, ci = false): DateToken[] {
+  const out: DateToken[] = []
+  const flags = ci ? 'gi' : 'g'
+  const add = (m: RegExpExecArray, keys: DateKey[]): void => {
+    out.push({ text: m[0], type: 'date', start: m.index, end: m.index + m[0].length, keys })
+  }
+
+  for (const m of s.matchAll(/\b(\d{4})-(\d{2})-(\d{2})\b/g)) {
+    const mo = parseInt(m[2]!, 10)
+    const d = parseInt(m[3]!, 10)
+    add(m, validMD(mo, d) ? [{ y: parseInt(m[1]!, 10), m: mo, d }] : [])
+  }
+  for (const m of s.matchAll(new RegExp('\\b\\d{4}-Q[1-4]\\b', flags))) add(m, [])
+  for (const m of s.matchAll(new RegExp('\\bQ[1-4](?:\\s{1,4}\\d{4})?\\b', flags))) add(m, [])
+  for (const m of s.matchAll(new RegExp('\\bFY\\d{2,4}\\b', flags))) add(m, [])
+
+  // Month D[st|nd|rd|th][,] [YYYY]
+  const mdy = new RegExp(`\\b(${MONTH_SRC})\\s{1,4}(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s{1,4}(\\d{4}))?\\b`, 'gi')
+  for (const m of s.matchAll(mdy)) {
+    const mo = monthIndex(m[1]!)
+    const d = parseInt(m[2]!, 10)
+    add(m, validMD(mo, d) ? [{ y: m[3] !== undefined ? parseInt(m[3], 10) : null, m: mo, d }] : [])
+  }
+  // D[st|nd|rd|th] [of] Month[,] [YYYY]   (day-first locales)
+  const dmy = new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s{1,4}(?:of\\s{1,4})?(${MONTH_SRC})(?:,?\\s{1,4}(\\d{4}))?\\b`, 'gi')
+  for (const m of s.matchAll(dmy)) {
+    // in cased text the month must be capitalised ("these 3 may fail" is not May 3)
+    if (!ci && !isUpperU(m[2]!.charAt(0))) continue
+    const mo = monthIndex(m[2]!)
+    const d = parseInt(m[1]!, 10)
+    add(m, validMD(mo, d) ? [{ y: m[3] !== undefined ? parseInt(m[3], 10) : null, m: mo, d }] : [])
+  }
+  // a/b/yy[yy] and a.b.yyyy — both month-first and day-first readings are kept
+  for (const m of s.matchAll(/(?<![\d./])(\d{1,2})([/.])(\d{1,2})\2(\d{4}|\d{2})(?![\d/]|\.\d)/g)) {
+    if (m[2] === '.' && m[4]!.length !== 4) continue // "1.2.34" is a version, not a date
+    const a = parseInt(m[1]!, 10)
+    const b = parseInt(m[3]!, 10)
+    const y = fullYear(m[4]!)
+    const keys: DateKey[] = []
+    if (validMD(a, b)) keys.push({ y, m: a, d: b })
+    if (a !== b && validMD(b, a)) keys.push({ y, m: b, d: a })
+    add(m, keys)
+  }
+  for (const m of s.matchAll(/\b\d{1,12}\s{1,4}(?:days?|weeks?|months?|years?|hours?|minutes?|seconds?)(?:\s{1,4}ago)?\b/gi)) add(m, [])
+  return out
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+// Numbers
+// ────────────────────────────────────────────────────────────────────────────
+
+const CURRENCY = '$€£¥₪₽₹'
+const MULT_WORDS: ReadonlyMap<string, number> = new Map([
+  ['thousand', 3], ['million', 6], ['billion', 9], ['trillion', 12], ['mn', 6], ['bn', 9],
+  ['אלף', 3], ['מיליון', 6], ['מליון', 6], ['מיליארד', 9],
+])
+const PERCENT_WORDS: ReadonlySet<string> = new Set(['percent', 'pct', 'אחוז', 'אחוזים'])
+
+function suffixExp(c: string): number {
+  switch (c.toLowerCase()) {
+    case 'k': return 3
+    case 'm': return 6
+    case 'b': return 9
+    case 't': return 12
+    default: return 0
+  }
+}
+
+// Exact decimal canonical form of  <int>.<frac> × 10^exp  — string arithmetic
+// only, so 23-digit ids never collapse through floating point.
+function canonKey(neg: boolean, int: string, frac: string, exp: number): string {
+  const hadScale = frac !== '' || exp > 0
+  const digits = int + frac
+  const point = int.length + exp
+  let i: string
+  let f: string
+  if (point >= digits.length) {
+    i = digits + '0'.repeat(point - digits.length)
+    f = ''
+  } else {
+    i = digits.slice(0, point)
+    f = digits.slice(point)
+  }
+  f = f.replace(/0+$/, '')
+  // leading zeros are significant for plain integers ("02134" is not "2134")
+  if (hadScale) i = i.replace(/^0+(?=\d)/, '')
+  return (neg ? '-' : '') + i + (f !== '' ? '.' + f : '')
+}
+
+const LETTERS_AT = /\p{L}{1,40}/uy
+
+function wordAt(s: string, i: number): string {
+  LETTERS_AT.lastIndex = i
+  const m = LETTERS_AT.exec(s)
+  if (!m) return ''
+  return isWordAt(s, i + m[0].length) ? '' : m[0]
+}
+
+// HARDENING(F02/F09/F16/F24): single-pass number tokenizer shared by the output
+// extractor and the context index. It replaces five independent regexes:
+//   - the currency regex `\d{1,3}(?:,\d{3})*` truncated "$5000" to "$500"
+//     (so a refund of $5000 was grounded by a "$500" limit);
+//   - percent/unit/plain regexes restarted inside every digit run (quadratic);
+//   - "4.2 million" lost its multiplier ("$4.2 billion" grounded by "$4.2M").
+// Each token carries a canonical decimal `key` so lookups compare VALUES:
+// "$4.2M" == "4,200,000" == "4.2 million"; "1200" == "$1,200.00".
+// `forIndex`: scanning a context view — keep every token (no unit capture, no
+// lone-0/1 or list-marker skipping) so the value index is complete.
+export function scanNumberTokens(s: string, forIndex: boolean): NumberToken[] {
+  const out: NumberToken[] = []
+  const headRe = /\d+/g
+  let m: RegExpExecArray | null
+  while ((m = headRe.exec(s)) !== null) {
+    const start0 = m.index
+    // a digit run glued to a preceding letter/underscore is part of a word or
+    // code ("abc123", "v2") — scanCodes handles those.
+    if (isWordAt(s, start0 - 1)) {
+      // also skip its dotted tail so "v2.3.1" does not yield a stray "3.1"
+      let e = start0 + m[0].length
+      while (s.charAt(e) === '.' && isDigit(s, e + 1)) {
+        e++
+        while (isDigit(s, e)) e++
+      }
+      headRe.lastIndex = e
+      continue
     }
+    // Thousands groups are attached by hand, one ",ddd" at a time and only
+    // while well-formed, so "$5000" stays 5000, "1,234,567" is one number and
+    // a malformed "1,2345" / "2019,2020" is never glued together. (A greedy
+    // `[\d,]*` here re-scanned comma runs from every group: quadratic.)
+    let raw = m[0]
+    if (raw.length <= 3) {
+      let e = start0 + raw.length
+      while (s.charAt(e) === ',' && isDigit(s, e + 1) && isDigit(s, e + 2) && isDigit(s, e + 3) && !isDigit(s, e + 4)) e += 4
+      raw = s.slice(start0, e)
+    }
+    let end = start0 + raw.length
+    const int = raw.replace(/,/g, '')
+    let frac = ''
+    let exact = false // true → not a single decimal value (version, IP)
+    if (s.charAt(end) === '.' && isDigit(s, end + 1)) {
+      let e = end + 1
+      while (isDigit(s, e)) e++
+      frac = s.slice(end + 1, e)
+      end = e
+      while (s.charAt(end) === '.' && isDigit(s, end + 1)) {
+        exact = true
+        end++
+        while (isDigit(s, end)) end++
+      }
+    }
+    headRe.lastIndex = end
+
+    // sign: only when the '-' / '+' is not itself glued to a word ("10-20")
+    let start = start0
+    let neg = false
+    let cur = false as boolean
+    const stepCurrency = (): void => {
+      if (start > 0 && CURRENCY.includes(s.charAt(start - 1))) {
+        start--
+        cur = true
+      } else if (start > 1 && s.charAt(start - 1) === ' ' && CURRENCY.includes(s.charAt(start - 2))) {
+        start -= 2
+        cur = true
+      }
+    }
+    stepCurrency()
+    if (start > 0 && (s.charAt(start - 1) === '-' || s.charAt(start - 1) === '+') &&
+      !isWordAt(s, start - 2) && s.charAt(start - 2) !== ')') {
+      neg = s.charAt(start - 1) === '-'
+      start--
+      if (!cur) stepCurrency()
+    }
+
+    let exp = 0
+    let percent = false
+    let decorated = cur
+    if (!exact) {
+      const c = s.charAt(end)
+      if (c === '%') {
+        percent = true
+        end++
+      } else if (suffixExp(c) > 0 && !isWordAt(s, end + 1)) {
+        exp = suffixExp(c)
+        end++
+      } else if (CURRENCY.includes(c) && c !== '') {
+        cur = true
+        end++
+      } else if (c === ' ') {
+        const w = wordAt(s, end + 1).toLowerCase()
+        if (w !== '' && MULT_WORDS.has(w)) {
+          exp = MULT_WORDS.get(w)!
+          end += 1 + w.length
+        } else if (PERCENT_WORDS.has(w)) {
+          percent = true
+          end += 1 + w.length
+        }
+      }
+      decorated = cur || percent || exp > 0
+    }
+
+    // Lone 0 / 1 are too noisy (kept when they carry a currency, %, or unit).
+    const lone = !exact && frac === '' && (int === '0' || int === '1')
+
+    // Unit word: "47 customers", "3 days". Captured into the span for display
+    // only — the lookup compares the value. Function words are not units
+    // ("47 and", "3.5 today" used to be extracted as such).
+    let unit = false
+    if (!exact && !forIndex && !percent && exp === 0) {
+      let u = end
+      while (u < s.length && u - end < 4 && /\s/.test(s.charAt(u))) u++
+      if (u > end) {
+        const w = wordAt(s, u)
+        const lw = w.toLowerCase()
+        if (w.length >= 2 && !DEFAULT_STOPWORDS.has(lw) && !FUNCTION_WORDS.has(lw) && !NOT_UNITS.has(lw) && !isUncasedStop(w)) {
+          unit = true
+          end = u + w.length
+        }
+      }
+    }
+
+    if (!forIndex) {
+      if (lone && !decorated && !unit) continue
+      // HARDENING(F14): Markdown / plain list markers ("2. Second step") are
+      // not claims.
+      if (!decorated && !unit && frac === '' && isListMarker(s, start0, start0 + raw.length)) continue
+    }
+
+    const key = exact ? null : canonKey(neg, int, frac, exp)
+    out.push({ text: s.slice(start, end), type: 'number', start, end, key, percent, unit })
   }
   return out
+}
+
+// HARDENING(F21): spelled-out numbers. "forty-seven thousand" carried no
+// extractable entity, so an agent could launder any figure past the gate by
+// writing it in words. English cardinals are parsed to the same canonical key
+// as digits, on both sides. Bare small cardinals ("one" … "twelve") are left
+// alone — they are ordinary prose far more often than they are data.
+const NUM_UNITS: ReadonlyMap<string, number> = new Map([
+  ['zero', 0], ['one', 1], ['two', 2], ['three', 3], ['four', 4], ['five', 5], ['six', 6],
+  ['seven', 7], ['eight', 8], ['nine', 9], ['ten', 10], ['eleven', 11], ['twelve', 12],
+  ['thirteen', 13], ['fourteen', 14], ['fifteen', 15], ['sixteen', 16], ['seventeen', 17],
+  ['eighteen', 18], ['nineteen', 19],
+])
+const NUM_TENS: ReadonlyMap<string, number> = new Map([
+  ['twenty', 20], ['thirty', 30], ['forty', 40], ['fifty', 50], ['sixty', 60],
+  ['seventy', 70], ['eighty', 80], ['ninety', 90],
+])
+const NUM_SCALES: ReadonlyMap<string, number> = new Map([['thousand', 1e3], ['million', 1e6], ['billion', 1e9], ['trillion', 1e12]])
+const NUM_WORD_SRC = [...NUM_UNITS.keys(), ...NUM_TENS.keys(), 'hundred', ...NUM_SCALES.keys()]
+  .sort((x, y) => y.length - x.length).join('|')
+const NUM_WORDS_RE = new RegExp(
+  `(?<![\\p{L}\\p{N}_-])(?:${NUM_WORD_SRC})(?:(?:[ -]| and )(?:${NUM_WORD_SRC})){0,12}(?![\\p{L}\\p{N}_])`,
+  'giu',
+)
+
+export function scanNumberWords(s: string): NumberWordToken[] {
+  const out: NumberWordToken[] = []
+  for (const m of s.matchAll(NUM_WORDS_RE)) {
+    const words = m[0].toLowerCase().split(/[ -]+/).filter(w => w !== 'and')
+    let total = 0
+    let cur = 0
+    let weighty = false // has a tens / hundred / scale word, or a teen
+    let ok = true
+    for (const w of words) {
+      if (NUM_UNITS.has(w)) {
+        const v = NUM_UNITS.get(w)!
+        if (v >= 13) weighty = true
+        // "nineteen ninety-nine" / "twenty twenty" are years or lists, not
+        // one cardinal — refuse rather than guess a value.
+        if (v >= 10 ? cur % 100 !== 0 : (cur % 10 !== 0 || cur % 100 === 10)) ok = false
+        cur += v
+      } else if (NUM_TENS.has(w)) {
+        weighty = true
+        if (cur % 100 !== 0) ok = false
+        cur += NUM_TENS.get(w)!
+      } else if (w === 'hundred') {
+        weighty = true
+        cur = (cur === 0 ? 1 : cur) * 100
+      } else if (NUM_SCALES.has(w)) {
+        weighty = true
+        total += (cur === 0 ? 1 : cur) * NUM_SCALES.get(w)!
+        cur = 0
+      } else ok = false
+    }
+    if (!ok || !weighty) continue
+    const value = total + cur
+    if (!Number.isSafeInteger(value)) continue
+    out.push({ text: m[0], type: 'number', start: m.index, end: m.index + m[0].length, key: String(value), percent: false, words: true })
+  }
+  return out
+}
+
+const NOT_UNITS: ReadonlySet<string> = new Set(['today', 'tomorrow', 'yesterday', 'am', 'pm', 'total', 'per', 'out', 'times', 'more', 'less'])
+
+function isDigit(s: string, i: number): boolean {
+  const cc = s.charCodeAt(i)
+  return cc >= 48 && cc <= 57
+}
+
+function isListMarker(s: string, start: number, end: number): boolean {
+  const c = s.charAt(end)
+  if (c !== '.' && c !== ')') return false
+  const after = s.charAt(end + 1)
+  if (after !== ' ' && after !== '\t') return false
+  let j = start - 1
+  while (j >= 0 && (s.charAt(j) === ' ' || s.charAt(j) === '\t') && start - j < 12) j--
+  return j < 0 || s.charAt(j) === '\n'
 }
 
 function scanNumbers(s: string): RawEntity[] {
-  const out: RawEntity[] = []
-
-  // Currency forms: $4.2M, €1,200, £500k
-  const currencyRe = /[$€£¥]\s?\d{1,3}(?:,\d{3})*(?:\.\d+)?[KkMmBbTt]?/g
-  for (const m of s.matchAll(currencyRe)) {
-    if (m.index === undefined) continue
-    out.push({ text: m[0], type: 'number', start: m.index, end: m.index + m[0].length })
+  const out: RawEntity[] = scanNumberTokens(s, false)
+  if (/[a-z]{3}/i.test(s)) {
+    for (const t of scanNumberWords(s)) out.push(t)
   }
-
-  // Percent: 47%, 3.5%
-  const percentRe = /[+-]?\d+(?:\.\d+)?%/g
-  for (const m of s.matchAll(percentRe)) {
-    if (m.index === undefined) continue
-    out.push({ text: m[0], type: 'number', start: m.index, end: m.index + m[0].length })
-  }
-
-  // Bare number with suffix: 4.2M, 500k
-  const suffixRe = /\b\d+(?:\.\d+)?[KkMmBbTt]\b/g
-  for (const m of s.matchAll(suffixRe)) {
-    if (m.index === undefined) continue
-    out.push({ text: m[0], type: 'number', start: m.index, end: m.index + m[0].length })
-  }
-
-  // Number with explicit unit token: 47 customers, 3 days
-  const unitRe = /[+-]?\d+(?:,\d{3})*(?:\.\d+)?\s+[a-zA-Z]{2,}\b/g
-  for (const m of s.matchAll(unitRe)) {
-    if (m.index === undefined) continue
-    out.push({ text: m[0], type: 'number', start: m.index, end: m.index + m[0].length })
-  }
-
-  // Plain number (signed/unsigned, decimals, comma groupings)
-  const plainRe = /[+-]?\d+(?:,\d{3})*(?:\.\d+)?/g
-  for (const m of s.matchAll(plainRe)) {
-    if (m.index === undefined) continue
-    const text = m[0]
-    // Skip lone 0 / 1
-    const bare = text.replace(/^[+-]/, '')
-    if (bare === '0' || bare === '1') continue
-    out.push({ text, type: 'number', start: m.index, end: m.index + text.length })
-  }
-
   return out
 }
 
-function scanProperNouns(s: string, stopwords: ReadonlySet<string>): RawEntity[] {
-  const out: RawEntity[] = []
+// ────────────────────────────────────────────────────────────────────────────
+// Proper nouns
+// ────────────────────────────────────────────────────────────────────────────
 
-  // Multi-word: 2+ consecutive capitalized words.
-  const multiRe = /\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+\b/g
-  for (const m of s.matchAll(multiRe)) {
-    if (m.index === undefined) continue
-    const text = m[0]
-    const tokens = text.split(/\s+/).map(t => t.toLowerCase())
-    if (tokens.every(t => stopwords.has(t))) continue
-    // Filter sentence-start multi-word spans (heuristic).
-    if (isAtSentenceStart(s, m.index)) continue
-    out.push({ text, type: 'proper_noun', start: m.index, end: m.index + text.length })
-  }
+// HARDENING(F03): honorifics that introduce a personal name in scripts with no
+// capital letters. The one or two words that follow are extracted as a name.
+const HONORIFICS: ReadonlySet<string> = new Set([
+  'הרב', 'רבי', "ר'", 'מר', "גב'", 'גברת', 'ד"ר', "פרופ'", 'אדמו"ר', 'הרבי',
+  'כ"ק', 'מרן', 'הגאון', 'רבנו', 'רבינו', 'הרה"ג', 'הרה"ק',
+  'السيد', 'السيدة', 'الدكتور', 'الدكتورة', 'الشيخ', 'الأستاذ', 'الرئيس',
+])
 
-  // Single capitalized appearing ≥ 2 times (excluding stopwords).
-  const singleRe = /\b[A-Z][a-z]{2,}\b/g
-  const occurrences = new Map<string, Array<[number, number]>>()
-  for (const m of s.matchAll(singleRe)) {
-    if (m.index === undefined) continue
-    const text = m[0]
-    if (stopwords.has(text.toLowerCase())) continue
-    const list = occurrences.get(text) ?? []
-    list.push([m.index, m.index + text.length])
-    occurrences.set(text, list)
-  }
-  for (const [text, hits] of occurrences) {
-    if (hits.length < 2) continue
-    for (const [start, end] of hits) {
-      out.push({ text, type: 'proper_noun', start, end })
-    }
-  }
+export const UNCASED_STOPWORDS: ReadonlySet<string> = new Set([
+  // Hebrew
+  'של', 'את', 'על', 'עם', 'אל', 'לא', 'כי', 'זה', 'זו', 'זאת', 'הוא', 'היא',
+  'הם', 'הן', 'אני', 'אנחנו', 'אתה', 'אתם', 'גם', 'או', 'אבל', 'אם', 'כל',
+  'כמו', 'רק', 'עוד', 'יש', 'אין', 'היה', 'היתה', 'הייתה', 'היו', 'יהיה',
+  'להיות', 'מה', 'מי', 'איך', 'למה', 'כאשר', 'אשר', 'כך', 'כן', 'לפי', 'בין',
+  'עד', 'אחרי', 'לפני', 'תחת', 'מאוד', 'יותר', 'פחות', 'כבר', 'אז', 'שם',
+  'פה', 'כאן', 'הזה', 'הזאת', 'אלה', 'אלו', 'ידי', 'אחד', 'אחת', 'שני',
+  'שתי', 'דבר', 'אמר', 'וכו', 'שלו', 'שלה', 'שלהם', 'אותו', 'אותה', 'אותם',
+  // Arabic
+  'في', 'من', 'على', 'إلى', 'الى', 'عن', 'مع', 'هذا', 'هذه', 'ذلك', 'التي',
+  'الذي', 'أن', 'ان', 'إن', 'كان', 'كانت', 'لا', 'ما', 'لم', 'لن', 'قد', 'هو',
+  'هي', 'هم', 'أو', 'او', 'ثم', 'بين', 'كل', 'بعد', 'قبل', 'عند', 'حتى',
+  'إذا', 'اذا', 'لكن', 'أي', 'نحن', 'أنا', 'انا', 'أنت', 'كما',
+])
 
-  return out
+// stopword test that also sees through a one-letter Hebrew/Arabic prefix ("וגם")
+export function isUncasedStop(w: string): boolean {
+  if (UNCASED_STOPWORDS.has(w)) return true
+  // only the conjunction / relative prefixes, so "כהן" is not read as כ + "הן"
+  const c = w.charAt(0)
+  return w.length > 2 && (c === 'ו' || c === 'ש' || c === 'و') && UNCASED_STOPWORDS.has(w.slice(1))
 }
 
-function isAtSentenceStart(s: string, idx: number): boolean {
-  if (idx === 0) return true
+function isSpacedUncased(cc: number): boolean {
+  // Hebrew and Arabic letters: caseless scripts that DO separate words with
+  // spaces, so a word-level heuristic is meaningful.
+  return (cc >= 0x05d0 && cc <= 0x05ea) || (cc >= 0x0620 && cc <= 0x064a) || (cc >= 0x0671 && cc <= 0x06d3)
+}
+
+const TITLE_BEFORE_DOT = /(?:^|[^\p{L}])(?:Dr|Mr|Mrs|Ms|Prof|St|Sr|Jr|Rev|Gen|Col|Lt|Sgt|Hon)$/u
+
+function isSentenceStart(s: string, idx: number): boolean {
+  // HARDENING(F04): besides . ! ? a sentence (or a heading / list item) also
+  // starts after a newline, a colon, a bullet or an opening quote/bracket.
   let j = idx - 1
-  while (j >= 0 && /\s/.test(s.charAt(j))) j--
-  if (j < 0) return true
-  const prev = s.charAt(j)
-  return prev === '.' || prev === '!' || prev === '?'
+  for (let hops = 0; hops < 6; hops++) {
+    while (j >= 0 && (s.charAt(j) === ' ' || s.charAt(j) === '\t')) j--
+    if (j < 0) return true
+    const prev = s.charAt(j)
+    if (prev === '.' && TITLE_BEFORE_DOT.test(s.slice(Math.max(0, j - 5), j))) return false // "approved by Dr. Smith" — not a sentence break
+    if (prev === '\n' || prev === '\r' || prev === '.' || prev === '!' || prev === '?' || prev === ':' || prev === '…') return true
+    if ('"\'“‘(*_#>-–—•·['.includes(prev)) {
+      j--
+      continue
+    }
+    return false
+  }
+  return false
+}
+
+interface WordTok {
+  text: string
+  start: number
+  end: number
+  kind: 'cap' | 'uncased' | 'other'
+}
+
+// HARDENING(F03/F04/F13/F16): proper-noun scan rewritten as one linear pass
+// over Unicode word tokens.
+//   - \p{Lu}\p{Ll} instead of [A-Z][a-z]: "José García", "Иван Петров",
+//     "Łódź" are whole names now (the ASCII regex produced "Jos" / "Garc").
+//   - A multi-word name at sentence start is extracted when prose follows it
+//     ("John Smith approved the wire."); title-case headings are not.
+//   - A single capitalised word is extracted when it occurs mid-sentence even
+//     once ("approved by Henderson"), or ≥ 2 times anywhere (original rule).
+//   - Sentence-initial function words are filtered (FUNCTION_WORDS).
+//   - Hebrew/Arabic: honorific-introduced names and non-stopword words that
+//     occur ≥ 2 times. Scripts without word spacing (CJK, Thai) are not
+//     extracted; the classifier reports them as `unverifiable_script`.
+function scanProperNouns(s: string, stopwords: ReadonlySet<string>, functionWords: ReadonlySet<string>): RawEntity[] {
+  const out: RawEntity[] = []
+  const isStop = (w: string): boolean => {
+    const l = w.toLowerCase().replace(/’/g, "'")
+    return stopwords.has(l) || functionWords.has(l)
+  }
+
+  // tokens: letters/marks/digits, with inner apostrophes or Hebrew gershayim
+  const tokRe = /[\p{L}\p{M}\p{N}_]+(?:['’"״׳][\p{L}\p{M}\p{N}_]+)*['׳]?/gu
+  const toks: WordTok[] = []
+  for (const m of s.matchAll(tokRe)) {
+    let text = m[0]
+    const start = m.index
+    // English possessive is not part of the name
+    const poss = /['’]s$/.exec(text)
+    if (poss) text = text.slice(0, -2)
+    else if (text.endsWith("'") && !isSpacedUncased(text.charCodeAt(0))) text = text.slice(0, -1)
+    if (text.includes('"') && !isSpacedUncased(text.charCodeAt(0))) text = text.slice(0, text.indexOf('"'))
+    if (text === '') continue
+    const cp = text.codePointAt(0)!
+    const first = String.fromCodePoint(cp)
+    let kind: WordTok['kind'] = 'other'
+    if (isUpperU(first) && text.length <= 64 && !/[\p{N}_]/u.test(text) && hasLower(text)) kind = 'cap'
+    else if (isSpacedUncased(cp) && !/[\p{N}_]/u.test(text)) kind = 'uncased'
+    toks.push({ text, start, end: start + text.length, kind })
+  }
+
+  const singles = new Map<string, { hits: WordTok[]; mid: boolean }>()
+  const noteSingle = (t: WordTok, mid: boolean): void => {
+    if ([...t.text].length < 3 || isStop(t.text)) return
+    let e = singles.get(t.text)
+    if (!e) {
+      e = { hits: [], mid: false }
+      singles.set(t.text, e)
+    }
+    e.hits.push(t)
+    if (mid) e.mid = true
+  }
+
+  for (let i = 0; i < toks.length; i++) {
+    if (toks[i]!.kind !== 'cap') continue
+    // maximal run of capitalised tokens separated by spaces/tabs or one hyphen
+    let j = i
+    while (j + 1 < toks.length && toks[j + 1]!.kind === 'cap' && isNameGap(s, toks[j]!.end, toks[j + 1]!.start)) j++
+    let a = i
+    const atStart = isSentenceStart(s, toks[i]!.start)
+    if (atStart) {
+      // "However Bob said" → the leading function word is not part of a name
+      while (a <= j && isStop(toks[a]!.text)) a++
+    }
+    const count = j - a + 1
+    if (count >= 2) {
+      const run = toks.slice(a, j + 1)
+      const allStop = run.every(t => stopwords.has(t.text.toLowerCase()))
+      // At sentence start, require prose to continue after the span so that
+      // title-case headings ("Task Complete.", "Next Steps:") are not names.
+      const ok = !allStop && (!atStart || proseFollows(s, toks[j]!.end))
+      if (ok) {
+        const start = toks[a]!.start
+        const end = toks[j]!.end
+        // `initial`: the first word may be an ordinary sentence opener
+        // ("Yesterday Alice called") — the classifier also tries the span
+        // without it before declaring the name unfound.
+        out.push({ text: s.slice(start, end), type: 'proper_noun', start, end, initial: atStart && a === i })
+      } else if (!allStop) {
+        for (const t of run) noteSingle(t, false)
+      }
+    } else if (count === 1) {
+      noteSingle(toks[a]!, !atStart || (a > i && proseFollows(s, toks[a]!.end)))
+    }
+    i = j
+  }
+  for (const [text, e] of singles) {
+    if (!e.mid && e.hits.length < 2) continue
+    for (const h of e.hits) out.push({ text, type: 'proper_noun', start: h.start, end: h.end })
+  }
+
+  // Caseless, space-delimited scripts (Hebrew, Arabic).
+  const seen = new Map<string, WordTok[]>()
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i]!
+    if (t.kind !== 'uncased') continue
+    if (HONORIFICS.has(t.text.replace(/[״]/g, '"').replace(/[׳’]/g, "'"))) {
+      let j = i
+      while (j + 1 < toks.length && j - i < 2 && toks[j + 1]!.kind === 'uncased' &&
+        isNameGap(s, toks[j]!.end, toks[j + 1]!.start) && !isUncasedStop(toks[j + 1]!.text)) j++
+      if (j > i) {
+        const start = toks[i + 1]!.start
+        const end = toks[j]!.end
+        out.push({ text: s.slice(start, end), type: 'proper_noun', start, end })
+        i = j
+        continue
+      }
+    }
+    if ([...t.text].length < 3 || isUncasedStop(t.text) || HONORIFICS.has(t.text)) continue
+    const list = seen.get(t.text) ?? []
+    list.push(t)
+    seen.set(t.text, list)
+  }
+  for (const [text, hits] of seen) {
+    if (hits.length < 2) continue
+    for (const h of hits) out.push({ text, type: 'proper_noun', start: h.start, end: h.end })
+  }
+  return out
+}
+
+function hasLower(text: string): boolean {
+  for (const ch of text) {
+    if (isLowerU(ch)) return true
+  }
+  return false
+}
+
+function isNameGap(s: string, from: number, to: number): boolean {
+  if (to - from === 1) return s.charAt(from) === ' ' || s.charAt(from) === '\t' || s.charAt(from) === '-'
+  if (to - from > 4 || to <= from) return false
+  for (let k = from; k < to; k++) {
+    const c = s.charAt(k)
+    if (c !== ' ' && c !== '\t') return false
+  }
+  return true
+}
+
+function proseFollows(s: string, end: number): boolean {
+  let k = end
+  if (s.charAt(k) === "'" || s.charAt(k) === '’') return true // possessive: "John Smith's wire"
+  while (k < s.length && k - end < 4 && (s.charAt(k) === ' ' || s.charAt(k) === '\t')) k++
+  if (k === end || k >= s.length) return false
+  const cp = s.codePointAt(k)!
+  const ch = String.fromCodePoint(cp)
+  return isLowerU(ch) || (cp >= 48 && cp <= 57)
 }
 
 // ────────────────────────────────────────────────────────────────────────────
 // Overlap resolution + date/number tiebreaker
 // ────────────────────────────────────────────────────────────────────────────
 
-function applyDateNumberTiebreaker(
-  candidates: PriorityCandidate[],
-  output: string,
-): void {
+function applyDateNumberTiebreaker(candidates: PriorityCandidate[], output: string): void {
   const relUnit = /\d+\s+(?:days?|weeks?|months?|years?|hours?|minutes?|seconds?)$/i
   const sentences = splitSentencesOriginal(output)
   const toDrop = new Set<number>()
 
+  // HARDENING(F26): the twin lookup and the nearby-date scan were both
+  // O(candidates²) (9–11 s on 200 KB of "3 days "). Twins are now found through
+  // a span-keyed map and nearby dates through a start-sorted list.
+  const numberAt = new Map<string, number>()
+  const dates: number[] = []
   for (let i = 0; i < candidates.length; i++) {
-    const a = candidates[i]
-    if (!a || a.type !== 'date') continue
+    const c = candidates[i]!
+    if (c.type === 'number') {
+      const k = `${c.start}:${c.end}`
+      if (!numberAt.has(k)) numberAt.set(k, i)
+    } else if (c.type === 'date') dates.push(i)
+  }
+  dates.sort((x, y) => candidates[x]!.start - candidates[y]!.start)
+  const datePos = new Map<number, number>()
+  dates.forEach((ci, k) => datePos.set(ci, k))
+
+  let sIdx = 0
+  for (const i of dates) {
+    const a = candidates[i]!
     if (!relUnit.test(a.text)) continue
+    const twinNumberIdx = numberAt.get(`${a.start}:${a.end}`)
+    if (twinNumberIdx === undefined) continue
 
-    // Look for an overlapping number with identical span.
-    let twinNumberIdx = -1
-    for (let j = 0; j < candidates.length; j++) {
-      const b = candidates[j]
-      if (!b || b.type !== 'number') continue
-      if (b.start === a.start && b.end === a.end) {
-        twinNumberIdx = j
-        break
-      }
-    }
-    if (twinNumberIdx === -1) continue
-
-    const sentence = sentences.find(([s, e]) => s <= a.start && a.end <= e)
+    while (sIdx < sentences.length && sentences[sIdx]![1] < a.end) sIdx++
+    const sentence = sIdx < sentences.length && sentences[sIdx]![0] <= a.start ? sentences[sIdx] : undefined
     if (!sentence) {
       // Default to number, drop the date candidate.
       toDrop.add(i)
@@ -421,16 +1033,18 @@ function applyDateNumberTiebreaker(
     }
 
     let hasNearbyDate = false
-    for (let j = 0; j < candidates.length; j++) {
-      if (j === i) continue
-      const other = candidates[j]
-      if (!other || other.type !== 'date') continue
-      if (other.start < sentence[0] || other.end > sentence[1]) continue
-      const dist = Math.min(
-        Math.abs(other.start - a.end),
-        Math.abs(other.end - a.start),
-      )
-      if (dist <= 30) { hasNearbyDate = true; break }
+    const k0 = datePos.get(i)!
+    for (const dir of [-1, 1]) {
+      for (let k = k0 + dir, steps = 0; k >= 0 && k < dates.length && steps < 24; k += dir, steps++) {
+        const other = candidates[dates[k]!]!
+        if (other.start < sentence[0] || other.end > sentence[1]) continue
+        const dist = Math.min(Math.abs(other.start - a.end), Math.abs(other.end - a.start))
+        if (dist <= 30) {
+          hasNearbyDate = true
+          break
+        }
+      }
+      if (hasNearbyDate) break
     }
 
     if (hasNearbyDate) {
@@ -441,11 +1055,14 @@ function applyDateNumberTiebreaker(
   }
 
   if (toDrop.size === 0) return
-  const sorted = Array.from(toDrop).sort((a, b) => b - a)
-  for (const i of sorted) candidates.splice(i, 1)
+  let w = 0
+  for (let r = 0; r < candidates.length; r++) {
+    if (!toDrop.has(r)) candidates[w++] = candidates[r]!
+  }
+  candidates.length = w
 }
 
-function splitSentencesOriginal(s: string): Array<[number, number]> {
+export function splitSentencesOriginal(s: string): Array<[number, number]> {
   const out: Array<[number, number]> = []
   let start = 0
   for (let i = 0; i < s.length; i++) {
@@ -482,19 +1099,24 @@ function resolveOverlaps(candidates: PriorityCandidate[]): RawEntity[] {
   })
 
   const accepted: PriorityCandidate[] = []
+  // HARDENING(F26): `accepted.find(...)` inside this loop was O(n²) (33k number
+  // entities → 1.8 s; 50k quotes → 3.7 s). Accepted spans are disjoint and in
+  // start order, so the only span a new candidate can overlap is the last one.
+  let lastEnd = -1
   for (const cand of sorted) {
-    const conflict = accepted.find(
-      a => !(cand.end <= a.start || cand.start >= a.end),
-    )
-    if (!conflict) {
+    if (cand.start >= lastEnd) {
       accepted.push(cand)
-      continue
+      lastEnd = cand.end
+    } else if (cand.end > lastEnd && cand.priority > PRIORITY.proper_noun &&
+      accepted[accepted.length - 1]!.type === 'proper_noun') {
+      // HARDENING(F04): a heuristic proper-noun span ("Due March") must not
+      // swallow the start of a precise entity ("March 4, 2026") it merely
+      // overlaps; the precise one replaces it.
+      accepted[accepted.length - 1] = cand
+      lastEnd = cand.end
     }
-    // If the new candidate is fully contained inside an accepted one, drop it
-    // (the accepted one is at least as long and at least as high priority).
-    const contained = cand.start >= conflict.start && cand.end <= conflict.end
-    if (contained) continue
-    // Otherwise it's a partial overlap; greedy says keep the existing one.
+    // Contained or partially overlapping candidates are dropped (greedy keeps
+    // the existing, at-least-as-long / at-least-as-high-priority span).
   }
 
   // Dedupe and sort by start.
