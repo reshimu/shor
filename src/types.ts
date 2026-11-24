@@ -11,12 +11,30 @@ export type EntityType =
 
 export type Level = 'GROUNDED' | 'PARTIAL' | 'UNGROUNDED' | 'INDETERMINATE'
 
+/** HARDENING(F18): which context segment an entity was matched in. */
+export interface SourceRef {
+  /** Index into `contextSegments`; -1 for the plain `context` string. */
+  index: number
+  /** The segment's `source` label; present but `undefined` when the segment had none. */
+  source?: string | undefined
+  /** false = the entity occurs only in an untrusted segment (then `found` is false). */
+  trusted: boolean
+}
+
 export interface Entity {
   text: string
   normalized: string
   type: EntityType
   found: boolean
   locations: Array<[number, number]>
+  /**
+   * HARDENING(F09/F11/F12): present (as 'value') when the entity was matched by
+   * canonical value — numeric value, calendar date or canonical URL — rather
+   * than by its literal text. Absent for literal matches.
+   */
+  matchedBy?: 'value'
+  /** Only when `contextSegments` was supplied. `locations` are relative to that segment's text. */
+  sourceRef?: SourceRef
 }
 
 export interface ClassifyOptions {
@@ -24,12 +42,65 @@ export interface ClassifyOptions {
   minEntities?: number
   entityTypes?: EntityType[] | ['all']
   stopwords?: string[]
+  /** Additive: extends the stopword list in effect (built-in or `stopwords`). */
+  extraStopwords?: string[]
+  /**
+   * How INDETERMINATE sets `flagForReview`.
+   * 'auto' (default): flagged when the output is non-trivial — it makes a
+   *   completion claim with no evidence, carries unfound entities below
+   *   `minEntities`, is at least `indeterminateFlagLength` characters long, or is
+   *   in a script SHOR cannot check.
+   * 'never': the 0.1.1 behaviour (never flagged). 'always': always flagged.
+   */
+  flagIndeterminate?: 'auto' | 'never' | 'always'
+  /** Default 280. */
+  indeterminateFlagLength?: number
+  /** Max `output` length (UTF-16 units). Longer → INDETERMINATE + flagForReview. Default 200000. */
+  maxInputLength?: number
+  /** Max total context length. Longer → INDETERMINATE + flagForReview. Default 2000000. */
+  maxContextLength?: number
+  /** Max distinct entities. More → INDETERMINATE + flagForReview. Default 1000. */
+  maxEntities?: number
+  /**
+   * When true, the advisory signals `polarity_mismatch`, `unsupported_assertion`
+   * and `unit_unverified` also set `flagForReview`. Default false.
+   */
+  strictSignals?: boolean
+}
+
+/** HARDENING(F18): a piece of context with provenance. */
+export interface ContextSegment {
+  text: string
+  /** Default true. Untrusted segments (e.g. the agent's own earlier output) never ground an entity. */
+  trusted?: boolean
+  source?: string
 }
 
 export interface ClassifyInput {
   output: string
   context: string
+  /**
+   * Optional provenance-aware context. When given, `context` may be '' (a
+   * non-empty `context` is treated as one more trusted segment, index -1).
+   */
+  contextSegments?: Array<string | ContextSegment>
   options?: ClassifyOptions
+}
+
+export interface HallucinationSignal {
+  kind:
+    | 'ungrounded_entity'
+    | 'untrusted_source_only'
+    | 'unsupported_assertion'
+    | 'polarity_mismatch'
+    | 'unit_unverified'
+    | 'unverifiable_script'
+    | 'low_lexical_overlap'
+    | 'invalid_input'
+    | 'input_too_large'
+    | 'entity_cap_exceeded'
+    | 'config_error'
+  text: string
 }
 
 export interface ClassifyResult {
@@ -38,6 +109,17 @@ export interface ClassifyResult {
   entities: Entity[]
   explanation: string
   flagForReview: boolean
+  /** Always true: no model is consulted. */
+  noLlmUsed: true
+  /** Machine-readable reasons; advisory kinds do not change `level`. */
+  hallucinationSignals: HallucinationSignal[]
+  /** Completion-claim words in the output ("done", "sent", "deployed") with no matching evidence in trusted context. */
+  assertionSignals: string[]
+  /**
+   * Of the adjacent pairs of found entities sharing an output sentence, the
+   * fraction that also share a context sentence. null when there is no pair.
+   */
+  cooccurrenceScore: number | null
 }
 
 // Internal: a normalized view of the context with offsets back to the original.

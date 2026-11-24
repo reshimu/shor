@@ -1,0 +1,11 @@
+{
+  "name": "lenient mode accepts a case-insensitive, token-aligned match that strict rejects",
+  "description": "Output 'User.Email' vs context 'user.email'. Lenient folds case → GROUNDED. With strict=true the same pair is UNGROUNDED (case-sensitive).",
+  "output": "Read the User.Email value.",
+  "context": "Each user.email entry is stored separately.",
+  "options": { "strict": false },
+  "expected": {
+    "level": "GROUNDED",
+    "flagForReview": false
+  }
+}

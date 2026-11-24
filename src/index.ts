@@ -6,4 +6,7 @@ export type {
   ClassifyOptions,
   ClassifyInput,
   ClassifyResult,
+  ContextSegment,
+  SourceRef,
+  HallucinationSignal,
 } from './types.js'
