@@ -93,9 +93,15 @@ test('F05 an unsupported completion claim is flagged, not silently INDETERMINATE
     ['I have written the report and emailed it.', 'User: please write the report and email it to me.'],
     ['Done. I deployed the fix to production and verified all tests pass.', 'User: fix the bug'],
   ] as const) {
-    const r = run(out, ctx)
+    // HARDENING(R-F05): owner decision — claims are advisory by default;
+    // claimFlag 'flag' (or strictSignals) restores flagging.
+    const r = run(out, ctx, { claimFlag: 'flag' })
     assert.equal(r.flagForReview, true, `"${out}" must be flagged (level ${r.level})`)
     assert.ok(Array.isArray(r.assertionSignals) && r.assertionSignals.length > 0, 'assertionSignals populated')
+    assert.equal(run(out, ctx, { strictSignals: true }).flagForReview, true, 'strictSignals flags')
+    const d = run(out, ctx)
+    assert.equal(d.flagForReview, false, 'advisory by default')
+    assert.ok(d.assertionSignals.length > 0, 'still reported by default')
   }
   // evidence in context clears it; futures / questions are not claims
   assert.deepEqual(run('I emailed the report.', 'tool_result: message sent OK').assertionSignals, [])

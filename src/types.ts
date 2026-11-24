@@ -67,6 +67,13 @@ export interface ClassifyOptions {
    */
   strictSignals?: boolean
   /**
+   * HARDENING(R-F05): whether an unsupported completion claim ("Done.",
+   * "Email sent.") sets `flagForReview`. 'advisory' (default): reported in
+   * `assertionSignals` / `hallucinationSignals` only. 'flag': flags an
+   * otherwise INDETERMINATE result. `strictSignals: true` flags it regardless.
+   */
+  claimFlag?: 'flag' | 'advisory'
+  /**
    * HARDENING(R-M3): reading of an ambiguous numeric date (4/3/2026).
    * 'either' (default): either reading may match. 'mdy' / 'dmy': only that one.
    */

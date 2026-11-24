@@ -38,7 +38,7 @@ import {
   IMPERATIVES,
   stripInvisible,
 } from './utils.js'
-import { scanAssertions, claimFamily, hasNegation } from './signals.js'
+import { scanAssertions, claimFamily, hasNegation, COMPLETION_FAMILY, GENERIC_SUCCESS } from './signals.js'
 
 type Hit = [number, number]
 type Budget = { left: number }
@@ -158,7 +158,7 @@ function ownStrings(v: unknown, max: number): string[] | undefined {
 
 const OPTION_KEYS = [
   'strict', 'minEntities', 'flagIndeterminate', 'indeterminateFlagLength', 'maxInputLength',
-  'maxContextLength', 'maxEntities', 'strictSignals', 'dateOrder', 'maxSegments',
+  'maxContextLength', 'maxEntities', 'strictSignals', 'claimFlag', 'dateOrder', 'maxSegments',
 ] as const
 
 function snapshotInput(input: ClassifyInput): InputSnapshot | ClassifyResult {
@@ -201,6 +201,8 @@ function classifySnapshot(snap: InputSnapshot): ClassifyResult {
   const segments = snap.segments
   const opts = snap.opts
   const strict = Boolean(opts.strict)
+  // HARDENING(R-F05): owner decision — completion claims are advisory by default.
+  const claimFlag = opts.claimFlag === 'flag' ? 'flag' : 'advisory'
   // HARDENING(R-M3): how an ambiguous numeric date (4/3/2026) is read.
   const dateOrder: DateOrder = opts.dateOrder === 'mdy' || opts.dateOrder === 'dmy' ? opts.dateOrder : 'either'
   // HARDENING(F06): minEntities 0 / negative / NaN made an output with ZERO
@@ -327,11 +329,19 @@ function classifySnapshot(snap: InputSnapshot): ClassifyResult {
   }
 
   // HARDENING(F05): completion claims with nothing behind them.
+  // HARDENING(R-F05): evidence inside a negated clause ("not deployed: tests
+  // red", "ERROR: email not sent") no longer counts, and a generic success
+  // marker (ok, 200, succeeded, saved, ...) supports a generic completion claim
+  // ("Done.", "Task complete.") — never a specific one ("sent").
   const assertionSignals: string[] = []
   for (const a of scanAssertions(output)) {
-    const family = claimFamily(a.family)
-    const supported = trusted.some(seg => family.some(w =>
-      findHits(normalizeText(w, false), lenientView(seg, maxContext), { tokenBoundary: true, maxHits: 1, budget }).length > 0))
+    const words: ReadonlyArray<string> = a.family === COMPLETION_FAMILY
+      ? [...claimFamily(a.family), ...GENERIC_SUCCESS]
+      : claimFamily(a.family)
+    const supported = trusted.some(seg => {
+      const view = lenientView(seg, maxContext)
+      return words.some(w => hasEvidence(normalizeText(w, false), view, budget))
+    })
     if (!supported) {
       assertionSignals.push(a.term)
       signals.push({ kind: 'unsupported_assertion', text: a.term })
@@ -363,7 +373,9 @@ function classifySnapshot(snap: InputSnapshot): ClassifyResult {
   const strictSignals = opts.strictSignals === true
   const signalFlag = strictSignals && signals.some(s =>
     s.kind === 'polarity_mismatch' || s.kind === 'unsupported_assertion' || s.kind === 'unit_unverified')
-  const claimFlagged = assertionSignals.length > 0
+  // HARDENING(R-F05): an unsupported completion claim flags only under
+  // claimFlag 'flag' (or strictSignals, above).
+  const claimFlagged = claimFlag === 'flag' && assertionSignals.length > 0
   // HARDENING(R-H1): a hidden mark / format character is always flagged.
   const obfuscated = signals.some(s => s.kind === 'obfuscated_entity')
 
@@ -749,6 +761,24 @@ function casedView(seg: ReadySegment, strict: boolean, cap: number): NormalizedC
   if (strict) return seg.ctx
   if (seg.cased === undefined) seg.cased = buildNormalizedContext(seg.text, true, cap)
   return seg.cased
+}
+
+// HARDENING(R-F05): evidence that sits in a negated clause ("not deployed:
+// tests red", "ERROR: email not sent", "\"ok\": false") does not count.
+function hasEvidence(word: string, view: NormalizedContext, budget: Budget): boolean {
+  const hits = findHits(word, view, { tokenBoundary: true, maxHits: 50, budget })
+  const s = view.normalized
+  for (const [a, b] of hits) {
+    let lo = a
+    while (lo > 0 && a - lo < 200 && !CLAUSE_BREAK.includes(s.charAt(lo - 1)) && s.charAt(lo - 1) !== '.') lo--
+    let hi = b
+    while (hi < s.length && hi - b < 200 && !CLAUSE_BREAK.includes(s.charAt(hi)) && s.charAt(hi) !== '.') hi++
+    // a JSON / key=value flag right after the word: "ok": false, sent=false
+    const tail = s.slice(b, b + 12)
+    if (hasNegation(s.slice(lo, hi)) || /^["']?\s*[:=]\s*(?:false|0|null)\b/.test(tail)) continue
+    return true
+  }
+  return false
 }
 
 function textSearch(

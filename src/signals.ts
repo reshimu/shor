@@ -17,6 +17,13 @@ const CLAIM_FAMILIES: ReadonlyArray<ReadonlyArray<string>> = [
   ['approved', 'authorized', 'authorised', 'אושר'],
   ['paid', 'transferred', 'refunded', 'wired', 'שולם', 'הועבר'],
 ]
+// HARDENING(R-F05): index of the generic completion family ("done",
+// "complete", ...) and the generic success markers that may support it.
+// "queued" / "pending" / "accepted" are deliberately NOT success evidence.
+export const COMPLETION_FAMILY = 0
+export const GENERIC_SUCCESS: ReadonlyArray<string> = [
+  'ok', 'success', 'succeeded', '200', '201', '204', 'done', 'completed', 'saved', 'created', 'updated', 'sent',
+]
 const CLAIM_FAMILY = new Map<string, number>()
 CLAIM_FAMILIES.forEach((fam, i) => fam.forEach(w => CLAIM_FAMILY.set(w, i)))
 
