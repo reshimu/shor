@@ -1,6 +1,6 @@
 {
   "name": "@reshimu/shor",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Deterministic, non-LLM grounding & hallucination classifier for agent loops.",
   "type": "module",
   "main": "./dist/index.js",
@@ -11,7 +11,7 @@
       "types": "./dist/index.d.ts"
     }
   },
-  "files": ["dist", "README.md", "LICENSE", "SHOR_SPEC.md"],
+  "files": ["dist", "src", "README.md", "LICENSE", "SHOR_SPEC.md"],
   "scripts": {
     "build": "tsc",
     "test": "vitest run",
