@@ -131,6 +131,8 @@ for entity in result.entities:
 
 The TypeScript and Python implementations are functionally identical. A cross-language parity test runs every fixture through both and asserts the same `level`, `score`, `flag_for_review`, and per-entity `(text, type, found)` triple. If you mix the two — TS in a Node service, Python in a batch eval — you can rely on the same signal.
 
+> **0.2.0:** the Python port (`reshimu-shor` 0.1.1) has not yet received the [0.2.0 hardening changes](#hardening-changes-in-020). Until it does, the two implementations disagree wherever 0.2.0 changed behaviour, and the parity CI job fails.
+
 ---
 
 ## Performance
@@ -151,6 +153,12 @@ Throughput translates directly. At p99 = 34 ms, a single thread evaluates ~30 tr
 ---
 
 ## Classification levels
+
+> **Changed in 0.2.0 (hardening release).** Several statements below describe 0.1.1 and are superseded by
+> [Hardening changes in 0.2.0](#hardening-changes-in-020): lenient lookups are token-aligned (no longer raw
+> substring), numbers / dates / URLs compare by canonical value, proper-noun extraction is Unicode-aware, and
+> `INDETERMINATE` sets `flagForReview: true` when the output is non-trivial.
+
 
 | Level | When | Recommended action |
 | --- | --- | --- |
@@ -646,11 +654,11 @@ The honest pitch: SHOR is the highest-precision option for entity-level groundin
 
 **Does SHOR work for non-English text?**
 
-Partially. The regexes for numbers, dates, identifiers, and URLs are largely ASCII-pattern-based and work on any text that uses those conventions. Smart quotes from a fixed set of European languages are normalized. The 42-word stopword list is English-only — you can replace it via `options.stopwords` for other languages. Proper-noun extraction relies on Latin-script capitalization conventions and will not work for languages without case distinctions (Chinese, Japanese, Arabic). Citation phrases are English-only and will not fire in other languages until you fork the list. PR-friendly area.
+Partially. The regexes for numbers, dates, identifiers, and URLs are largely ASCII-pattern-based and work on any text that uses those conventions. Smart quotes from a fixed set of European languages are normalized. The 42-word stopword list is English-only — you can replace it via `options.stopwords` for other languages. Proper-noun extraction relies on Latin-script capitalization conventions and will not work for languages without case distinctions (Chinese, Japanese, Arabic). *0.2.0:* capitalization is now Unicode-aware (accented Latin, Cyrillic, Greek); Hebrew/Arabic names are extracted after an honorific or when repeated; CJK/Thai output is reported with an `unverifiable_script` signal instead of being extracted. Citation phrases are English-only and will not fire in other languages until you fork the list. PR-friendly area.
 
 **Why doesn't `$4.2M` match `four point two million`?**
 
-Number normalization is digit-only by design. Generating spelled-out alternates would require a language-specific number-to-words layer that is out of scope for v0. The pragmatic answer: agents rarely fabricate spelled-out numbers. They fabricate digit-form numbers because that's what the source-of-truth documents contain. If your data is an exception, file an issue.
+Number normalization is digit-only by design. Generating spelled-out alternates would require a language-specific number-to-words layer that is out of scope for v0. The pragmatic answer: agents rarely fabricate spelled-out numbers. They fabricate digit-form numbers because that's what the source-of-truth documents contain. If your data is an exception, file an issue. *0.2.0:* English cardinals written in words (`forty-seven thousand`) are now parsed and compared by value; decimals in words are not: in `four point two million` only the trailing `two million` is extracted (a known gap).
 
 **What happens if my output and context are not in UTF-8?**
 
@@ -691,7 +699,7 @@ The cases below are not bugs — they are documented consequences of SHOR's desi
 
 **Acronyms are tricky.** A short uppercase acronym (`SEC`, `IBM`) appearing once in the output is not extracted as a proper noun under v0 rules (single capitalized requires 2+ occurrences). If your application leans on acronym names, this will undercount. Workaround: include them in your context as multi-word forms ("the SEC") or accept the heuristic.
 
-**Decimal-heavy text is split unusually.** Sentence detection treats `.` followed by space as a sentence end, with a decimal-digit exception (`3.14` is one sentence). But abbreviations like `Dr. Smith` or `e.g.` are *not* exception-cased and will produce extra sentence boundaries. In strict mode this can occasionally reject a valid multi-sentence match. Workaround: avoid strict mode for free-form prose.
+**Decimal-heavy text is split unusually.** Sentence detection treats `.` followed by space as a sentence end, with a decimal-digit exception (`3.14` is one sentence). But abbreviations like `Dr. Smith` or `e.g.` are *not* exception-cased and will produce extra sentence boundaries. In strict mode this can occasionally reject a valid multi-sentence match. Workaround: avoid strict mode for free-form prose. *0.2.0:* common abbreviations (`Dr.`, `U.S.`, `e.g.`), single-letter initials and a period followed by a lowercase word no longer end a sentence.
 
 **The `(args)` strip is greedy.** `db.query()` matches `db.query(sql)` because we strip args from the entity. But it also matches `db.query(badArg)`, which is technically a different call. SHOR catches identity of the function name, not the correctness of the call. If you need argument-level grounding, build that on top.
 
@@ -777,6 +785,63 @@ cd python && pytest tests/test_cross_language_parity.py -v
 ```
 
 PRs should keep both the TypeScript and Python implementations in sync. The cross-language parity test is the contract; if you change one side, you change the other, and the parity test confirms it.
+
+---
+
+## Hardening changes in 0.2.0
+
+This release is the result of an adversarial review (agent-as-adversary threat model). Full list with
+reproductions: one test per finding in `tests/hardening-stress.test.ts`. What changes for callers:
+
+**Defaults that changed**
+
+| Area | 0.1.1 | 0.2.0 |
+| --- | --- | --- |
+| Lenient lookup | raw substring (`47` found in `1470`, `Ann` in `Annual`) | token-aligned in both modes; a trailing plural `s`/`es` is tolerated for names, citations |
+| Numbers | literal text, `$5000` extracted as `$500` | compared by value on both sides: `$4.2M` = `4,200,000` = `4.2 million`; unit words are display-only (`unit_unverified` signal when the exact phrase is absent); spelled-out cardinals are parsed |
+| Dates | literal text + a few alternates; year could be dropped | calendar comparison (`3/4/2026`, `March 4, 2026`, `4 March 2026`, `2026-03-04`); a year in the output must match |
+| URLs | substring | canonical: scheme / `www.` / trailing slash / query order ignored; host must match exactly, path on whole segments |
+| Proper nouns | ASCII `[A-Z][a-z]+`, never at sentence start, single words only if repeated | Unicode (`José García`, `Иван Петров`); sentence-initial names when prose follows; single names mentioned once mid-sentence; Hebrew/Arabic names after an honorific or repeated twice |
+| Quotes | `"…"`, `'…'`, `` `…` `` | also `“…”`, `‘…’`, `«…»`, `„…“`, `「…」`, `״…״`; the gershayim in `ד"ר` is not a quote |
+| `INDETERMINATE` | never flagged | flagged when non-trivial (see `flagIndeterminate`) |
+| `minEntities` ≤ 0 / NaN | zero entities ⇒ `GROUNDED` | treated as 1 |
+| Bad input | `TypeError` | `INDETERMINATE`, `flagForReview: true`, `invalid_input` signal |
+
+**New options** (all optional): `flagIndeterminate: 'auto' | 'never' | 'always'`, `indeterminateFlagLength` (280),
+`maxInputLength` (200 000), `maxContextLength` (2 000 000), `maxEntities` (1 000), `extraStopwords`,
+`strictSignals`. `flagIndeterminate: 'never'` restores the old flag behaviour.
+
+**New input** `contextSegments: Array<string | { text, trusted?, source? }>` — provenance. Only trusted segments
+can ground an entity; put the agent's own earlier messages in with `trusted: false`. Each entity then carries
+`sourceRef: { index, source, trusted }` and `locations` relative to that segment.
+
+```typescript
+classify({
+  output: plan.text,
+  context: '',
+  contextSegments: [
+    { text: toolSchemas, source: 'tools' },
+    { text: userMessages, source: 'user' },
+    { text: retrievedDocs, source: 'rag' },
+    { text: priorAssistantTurns, source: 'assistant', trusted: false },
+  ],
+})
+```
+
+**New result fields** (additive): `noLlmUsed: true`; `hallucinationSignals: { kind, text }[]`;
+`assertionSignals: string[]` (completion claims such as "done", "sent", "deployed" with no matching evidence in
+trusted context); `cooccurrenceScore: number | null`; per entity `matchedBy?: 'value'` and `sourceRef?`.
+
+Signal kinds: `ungrounded_entity`, `untrusted_source_only`, `unsupported_assertion`, `polarity_mismatch`,
+`unit_unverified`, `low_lexical_overlap`, `unverifiable_script`, `invalid_input`, `input_too_large`,
+`entity_cap_exceeded`, `config_error`. `polarity_mismatch`, `unsupported_assertion` (outside `INDETERMINATE`)
+and `unit_unverified` are advisory: they never change `level`, and they change `flagForReview` only with
+`strictSignals: true`.
+
+**Still not caught** (unchanged design limits): relation swaps without a negation cue ("Acme owes us" vs "we owe
+Acme"), role/value swaps inside one sentence, lowercase names, acronyms, homoglyphs, non-English spelled-out
+numbers, Hebrew-letter numerals and Hebrew calendar dates, European `1.234,56` number format, percent ↔ fraction.
+SHOR grounds entities, not claims.
 
 ---
 

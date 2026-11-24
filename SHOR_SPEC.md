@@ -290,4 +290,26 @@ No open decisions remain. Step 2 (TypeScript core implementation) is unblocked.
 
 ---
 
+## 10. Hardening addendum (0.2.0)
+
+The v0 spec above is kept as written. The 0.2.0 hardening release deliberately departs from it in these places
+(one reproduction per finding in `tests/hardening-stress.test.ts`):
+
+- §4.3 / §4.4 — the match criterion is token-aligned in lenient mode too; "plain substring" no longer applies.
+- §4.2 — `number`, `date` and `url` are compared by canonical value computed on both sides.
+- §3 — `proper_noun` uses Unicode case properties; sentence-initial multi-word names and single mid-sentence
+  names are extracted; a second built-in list of sentence-initial function words backs the 42-word list
+  (`options.stopwords` stays substitutive).
+- §5 — `flagForReview` may be `true` for `INDETERMINATE` (`flagIndeterminate`, default `'auto'`).
+  `minEntities` below 1 is treated as 1.
+- §2 — additive inputs (`contextSegments`) and result fields (`noLlmUsed`, `hallucinationSignals`,
+  `assertionSignals`, `cooccurrenceScore`, `Entity.matchedBy`, `Entity.sourceRef`).
+- §7 — inputs above `maxInputLength` / `maxContextLength` / `maxEntities` are not classified: they return
+  `INDETERMINATE` with `flagForReview: true`.
+- §8.8 — English spelled-out cardinals are now parsed.
+
+The Python port (reshimu-shor 0.1.1) has NOT received these changes yet; until it does, the cross-language parity test fails on the affected fixtures.
+
+---
+
 *End of SHOR_SPEC.md*
