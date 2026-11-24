@@ -66,6 +66,13 @@ export interface ClassifyOptions {
    * and `unit_unverified` also set `flagForReview`. Default false.
    */
   strictSignals?: boolean
+  /**
+   * HARDENING(R-M3): reading of an ambiguous numeric date (4/3/2026).
+   * 'either' (default): either reading may match. 'mdy' / 'dmy': only that one.
+   */
+  dateOrder?: DateOrder
+  /** HARDENING(R-M5): max `contextSegments` entries. More → INDETERMINATE + flagForReview. Default 1000. */
+  maxSegments?: number
 }
 
 /** HARDENING(F18): a piece of context with provenance. */
@@ -100,6 +107,8 @@ export interface HallucinationSignal {
     | 'input_too_large'
     | 'entity_cap_exceeded'
     | 'config_error'
+    /** HARDENING(R-H1): a mark / format character hidden inside a number or name. */
+    | 'obfuscated_entity'
   text: string
 }
 
@@ -137,6 +146,8 @@ export interface DateKey {
   y: number | null
   m: number
   d: number
+  /** HARDENING(R-M3): set on the two readings of an ambiguous numeric date. */
+  order?: 'mdy' | 'dmy'
 }
 
 // Internal: an extracted entity in raw form (before normalization for lookup).
@@ -158,4 +169,21 @@ export interface RawEntity {
   keys?: DateKey[]
   /** proper_noun: sentence-initial span whose first word may be an opener. */
   initial?: boolean
+  /** HARDENING(R-H1): a mark / format character splits this span; never found. */
+  obfuscated?: true
+  /** HARDENING(R-H3): number: canonical currency code (USD, EUR, ...). */
+  cur?: string
+  /** HARDENING(R-M2): number: canonical measurement unit (mg, s, d, bps, ...). */
+  mu?: string
+  /** HARDENING(R-M2): number: one end of a range, keyed "lo..hi". */
+  range?: string
+  /** HARDENING(R-H3): number (context index only): the year of an ISO date. */
+  iso?: true
+  /** internal: scanner-only marker (dropped unless part of a range). */
+  drop?: true
+  /** HARDENING(R-L1): proper_noun after an honorific: the honorific itself. */
+  honorific?: string
 }
+
+/** HARDENING(R-M3): how an ambiguous numeric date such as 4/3/2026 is read. */
+export type DateOrder = 'mdy' | 'dmy' | 'either'

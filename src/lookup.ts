@@ -7,6 +7,7 @@ import {
   isDroppedChar,
   isMark,
   foldCodePoint,
+  FoldLimitError,
 } from './utils.js'
 
 export interface LookupConstraints {
@@ -35,9 +36,12 @@ export interface LookupConstraints {
 // harakat are dropped; in lenient mode accents are stripped (José == Jose).
 // The identical fold is applied to every entity (see normalizeText below), so
 // both sides always go through the same function.
+// HARDENING(R-M4): `cap` bounds the folded length (NFKC can expand one code
+// point to 18); passing it throws FoldLimitError instead of allocating GBs.
 export function buildNormalizedContext(
   context: string,
   strict: boolean,
+  cap = Infinity,
 ): NormalizedContext {
   const chars: string[] = []
   const offsetMap: number[] = []
@@ -114,7 +118,9 @@ export function buildNormalizedContext(
       cache.set(ch, folded)
     }
     for (let k = 0; k < folded.length; k++) emit(folded.charAt(k), start)
+    if (chars.length > cap) throw new FoldLimitError()
   }
+  if (chars.length > cap) throw new FoldLimitError()
 
   // Trim trailing collapsed space.
   if (chars.length > 0 && chars[chars.length - 1] === ' ') {

@@ -209,9 +209,11 @@ describe('extractor: proper_noun', () => {
 
   // 0.2.0 (F04): a single capitalised word mid-sentence is extracted even once
   // ("approved by Henderson"); a single sentence-initial word still needs 2+.
-  it('extracts a single-occurrence capitalized word mid-sentence (F04)', () => {
-    const pns = find('I met Charles once.', 'proper_noun')
-    expect(pns).toContain('Charles')
+  // HARDENING(R-F04): ... but only after a person cue (by/with/from/to/per/cc,
+  // an honorific) or as a possessive: "I met Charles once" no longer counts.
+  it('extracts a single-occurrence capitalized word after a person cue (F04, R-F04)', () => {
+    expect(find('I met with Charles once.', 'proper_noun')).toContain('Charles')
+    expect(find('I met Charles once.', 'proper_noun')).not.toContain('Charles')
   })
 
   it('does not extract a single-occurrence capitalized word at sentence start', () => {

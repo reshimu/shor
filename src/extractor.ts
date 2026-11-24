@@ -1,5 +1,5 @@
 import type { DateKey, EntityType, RawEntity } from './types.js'
-import { isWordAt, isUpperU, isLowerU, DEFAULT_STOPWORDS, FUNCTION_WORDS } from './utils.js'
+import { isWordAt, isUpperU, isLowerU, DEFAULT_STOPWORDS, FUNCTION_WORDS, stripInvisible } from './utils.js'
 
 // Priority for overlap resolution: when two candidates overlap and one is not
 // strictly contained in the other, the higher-priority span wins. Ties broken
@@ -41,13 +41,14 @@ interface PriorityCandidate extends RawEntity {
 }
 
 /** A numeric token from the shared tokenizer (output extraction and context index). */
-export type NumberToken = RawEntity & { key: string | null; percent: boolean; unit: boolean }
-/** A spelled-out English cardinal. */
+export type NumberToken = RawEntity & { key: string | null; percent: boolean; unit: boolean }/** A spelled-out English cardinal. */
 export type NumberWordToken = RawEntity & { key: string; percent: boolean; words: true }
 /** A calendar / relative date with its canonical keys. */
 export type DateToken = RawEntity & { keys: DateKey[] }
 /** Canonical URL parts. */
 export interface CanonUrl {
+  /** HARDENING(R-L6): lowercased scheme, '' when the text has none. */
+  scheme: string
   host: string
   path: string
   query: string
@@ -71,7 +72,51 @@ export function extract(
   collect(candidates, scanProperNouns(output, stopwords, functionWords))
 
   applyDateNumberTiebreaker(candidates, output)
-  return resolveOverlaps(candidates)
+  const resolved = resolveOverlaps(candidates)
+  // HARDENING(R-H1): a mark or format character left INSIDE a number or a
+  // name after the fold (invisibles are already gone) splits it for every
+  // scanner: "$5<U+0301>000" read as "$5". Such a span is emitted whole, as an
+  // entity that can never be found (fail closed); the scanners' pieces of it
+  // are dropped.
+  const obf = NON_ASCII.test(output) ? obfuscatedSpans(output) : []
+  if (obf.length === 0) return resolved
+  const kept = resolved.filter(e => !obf.some(o => e.start < o.end && o.start < e.end))
+  return kept.concat(obf).sort((a, b) => a.start - b.start)
+}
+
+const NON_ASCII = /[^\x00-\x7F]/
+const OBF_DIGIT_RE = /\p{Nd}[\p{M}\p{Cf}]+(?=\p{Nd})/gu
+const OBF_LETTER_RE = /\p{L}\p{Cf}+(?=\p{L})/gu
+const SPACE_RE = /\s/
+
+function obfuscatedSpans(s: string): RawEntity[] {
+  const raw: Array<[number, number, EntityType]> = []
+  for (const [re, type] of [[OBF_DIGIT_RE, 'number'], [OBF_LETTER_RE, 'proper_noun']] as const) {
+    for (const m of s.matchAll(re)) {
+      // widen to the whole visible (whitespace-delimited) token
+      let a = m.index
+      let b = m.index + m[0].length
+      while (a > 0 && a > m.index - SPAN && !SPACE_RE.test(s.charAt(a - 1))) a--
+      while (b < s.length && b < m.index + SPAN && !SPACE_RE.test(s.charAt(b))) b++
+      while (b > a + 1 && URL_TRAILING.test(s.charAt(b - 1))) b--
+      while (a < b - 1 && '"\'(['.includes(s.charAt(a))) a++
+      raw.push([a, b, type])
+    }
+  }
+  raw.sort((x, y) => x[0] - y[0])
+  const out: RawEntity[] = []
+  for (const [a, b, type] of raw) {
+    const last = out[out.length - 1]
+    if (last !== undefined && a < last.end) {
+      if (b > last.end) {
+        last.end = b
+        last.text = s.slice(last.start, b)
+      }
+      continue
+    }
+    out.push({ text: s.slice(a, b), type, start: a, end: b, obfuscated: true })
+  }
+  return out
 }
 
 function collect(into: PriorityCandidate[], items: RawEntity[]): void {
@@ -90,8 +135,16 @@ const URL_TRAILING = /[.,;:!?)\]]/
 // (output entity vs URLs scanned from the context) instead of raw substring.
 // Scheme and a leading "www." are ignored, host is lowercased, the query is
 // compared as a sorted parameter list, a trailing slash is dropped.
+// HARDENING(R-H2/R-L6): canonicalised from the raw text (NFC, invisibles
+// stripped) in both modes. Only ASCII is lowercased in the host — it is never
+// accent-folded ("paypál.com" stayed "paypal.com" in lenient mode) — and a
+// non-ASCII host compares by its punycode form. The scheme is kept; the path
+// keeps its case.
 export function canonUrl(text: string): CanonUrl {
-  let t = text.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
+  let t = stripInvisible(text).normalize('NFC')
+  const sm = /^([a-z][a-z0-9+.-]*):\/\//i.exec(t)
+  const scheme = sm ? sm[1]!.toLowerCase() : ''
+  if (sm) t = t.slice(sm[0].length)
   let frag = ''
   const h = t.indexOf('#')
   if (h !== -1) {
@@ -110,9 +163,23 @@ export function canonUrl(text: string): CanonUrl {
   // userinfo: "https://paypal.com@evil.io/" is a URL on evil.io
   const at = host.lastIndexOf('@')
   if (at !== -1) host = host.slice(at + 1)
-  host = host.toLowerCase().replace(/^www\./, '').replace(/\.$/, '')
+  host = host.replace(/[A-Z]+/g, c => c.toLowerCase())
+  if (/[^\x00-\x7F]/.test(host)) host = punycodeHost(host)
+  host = host.replace(/^www\./, '').replace(/\.$/, '')
   while (path.endsWith('/')) path = path.slice(0, -1)
-  return { host, path, query, frag }
+  return { scheme, host, path, query, frag }
+}
+
+// IDN host → its ASCII (punycode) form via the WHATWG URL parser; a host it
+// rejects is kept as written (it then matches only itself).
+function punycodeHost(host: string): string {
+  try {
+    const port = /:\d{1,5}$/.exec(host)
+    const h = new URL(`http://${port ? host.slice(0, -port[0].length) : host}/`).hostname
+    return port ? h + port[0] : h
+  } catch {
+    return host
+  }
 }
 
 export function scanUrls(s: string): RawEntity[] {
@@ -383,6 +450,11 @@ function scanCodes(s: string, candidates: RawEntity[]): void {
     if (/^(?:FY\d{2,4}|Q[1-4])$/.test(t)) continue // fiscal forms are dates
     candidates.push({ text: t, type: 'identifier', start: m.index, end: m.index + t.length })
   }
+  // HARDENING(R-H3): "ORD-5000", "INV-1001", "INC-2291": one id, compared as
+  // text (the number scanner no longer reads the digits as a standalone 5000).
+  for (const m of s.matchAll(/(?<![\p{L}\p{N}_-])\p{L}[\p{L}\p{N}]{0,15}-\d{1,24}(?![\p{L}\p{N}_-])/gu)) {
+    candidates.push({ text: m[0], type: 'identifier', start: m.index, end: m.index + m[0].length })
+  }
 }
 
 // HARDENING(F16): identifier head. The original `\\b[a-zA-Z_$][\\w$]*` could
@@ -497,8 +569,12 @@ export function scanDates(s: string, ci = false): DateToken[] {
     const b = parseInt(m[3]!, 10)
     const y = fullYear(m[4]!)
     const keys: DateKey[] = []
-    if (validMD(a, b)) keys.push({ y, m: a, d: b })
-    if (a !== b && validMD(b, a)) keys.push({ y, m: b, d: a })
+    // HARDENING(R-M3): each reading is tagged so `dateOrder` can pick one.
+    if (a === b) keys.push({ y, m: a, d: b })
+    else {
+      if (validMD(a, b)) keys.push({ y, m: a, d: b, order: 'mdy' })
+      if (validMD(b, a)) keys.push({ y, m: b, d: a, order: 'dmy' })
+    }
     add(m, keys)
   }
   for (const m of s.matchAll(/\b\d{1,12}\s{1,4}(?:days?|weeks?|months?|years?|hours?|minutes?|seconds?)(?:\s{1,4}ago)?\b/gi)) add(m, [])
@@ -568,6 +644,13 @@ function wordAt(s: string, i: number): string {
 // lone-0/1 or list-marker skipping) so the value index is complete.
 export function scanNumberTokens(s: string, forIndex: boolean): NumberToken[] {
   const out: NumberToken[] = []
+  // HARDENING(R-H3): phone-number and ISO-date shapes are not standalone
+  // numbers ("$555" was grounded by "555-0100", "$2,026" by "2026-03-04").
+  const phones = spansOf(s, PHONE_RE)
+  const isoDates = spansOf(s, ISO_DATE_RE)
+  let pi = 0
+  let di = 0
+  let lastPhone = -1
   const headRe = /\d+/g
   let m: RegExpExecArray | null
   while ((m = headRe.exec(s)) !== null) {
@@ -584,6 +667,25 @@ export function scanNumberTokens(s: string, forIndex: boolean): NumberToken[] {
       headRe.lastIndex = e
       continue
     }
+    // HARDENING(R-H3): digits glued to "LETTERS-" are an id ("ORD-5000",
+    // "INV-1001"), not the number 5000 — scanCodes emits the whole id.
+    if (s.charAt(start0 - 1) === '-' && isLetterAt(s, start0 - 2)) {
+      headRe.lastIndex = start0 + m[0].length
+      continue
+    }
+    while (pi < phones.length && phones[pi]![1] <= start0) pi++
+    if (pi < phones.length && phones[pi]![0] <= start0) {
+      const ph = phones[pi]!
+      headRe.lastIndex = Math.max(headRe.lastIndex, ph[1])
+      if (!forIndex && lastPhone !== pi) {
+        lastPhone = pi
+        // an exact-text entity (key null, like a version or an IP)
+        out.push({ text: s.slice(ph[0], ph[1]), type: 'number', start: ph[0], end: ph[1], key: null, percent: false, unit: false })
+      }
+      continue
+    }
+    while (di < isoDates.length && isoDates[di]![1] <= start0) di++
+    const inIso = di < isoDates.length && isoDates[di]![0] <= start0
     // Thousands groups are attached by hand, one ",ddd" at a time and only
     // while well-formed, so "$5000" stays 5000, "1,234,567" is one number and
     // a malformed "1,2345" / "2019,2020" is never glued together. (A greedy
@@ -596,6 +698,15 @@ export function scanNumberTokens(s: string, forIndex: boolean): NumberToken[] {
     }
     let end = start0 + raw.length
     const int = raw.replace(/,/g, '')
+    if (inIso) {
+      // HARDENING(R-H3): only the year of an ISO date is indexed, and only as
+      // a bare year (see `iso`); month / day parts are not numbers.
+      headRe.lastIndex = end
+      if (forIndex && start0 === isoDates[di]![0]) {
+        out.push({ text: raw, type: 'number', start: start0, end, key: canonKey(false, int, '', 0), percent: false, unit: false, iso: true })
+      }
+      continue
+    }
     let frac = ''
     let exact = false // true → not a single decimal value (version, IP)
     if (s.charAt(end) === '.' && isDigit(s, end + 1)) {
@@ -614,14 +725,21 @@ export function scanNumberTokens(s: string, forIndex: boolean): NumberToken[] {
     // sign: only when the '-' / '+' is not itself glued to a word ("10-20")
     let start = start0
     let neg = false
-    let cur = false as boolean
+    let cur = ''
     const stepCurrency = (): void => {
       if (start > 0 && CURRENCY.includes(s.charAt(start - 1))) {
+        cur = CURRENCY_CODE[s.charAt(start - 1)] ?? ''
         start--
-        cur = true
       } else if (start > 1 && s.charAt(start - 1) === ' ' && CURRENCY.includes(s.charAt(start - 2))) {
+        cur = CURRENCY_CODE[s.charAt(start - 2)] ?? ''
         start -= 2
-        cur = true
+      } else {
+        // HARDENING(R-H3): ISO code before the amount: "USD 4,200", "EUR 1234.56"
+        const code = codeBefore(s, start)
+        if (code !== '') {
+          cur = CURRENCY_CODE[code.toLowerCase()]!
+          start -= code.length + 1
+        }
       }
     }
     stepCurrency()
@@ -629,12 +747,12 @@ export function scanNumberTokens(s: string, forIndex: boolean): NumberToken[] {
       !isWordAt(s, start - 2) && s.charAt(start - 2) !== ')') {
       neg = s.charAt(start - 1) === '-'
       start--
-      if (!cur) stepCurrency()
+      if (cur === '') stepCurrency()
     }
 
     let exp = 0
     let percent = false
-    let decorated = cur
+    let mu = ''
     if (!exact) {
       const c = s.charAt(end)
       if (c === '%') {
@@ -644,7 +762,7 @@ export function scanNumberTokens(s: string, forIndex: boolean): NumberToken[] {
         exp = suffixExp(c)
         end++
       } else if (CURRENCY.includes(c) && c !== '') {
-        cur = true
+        cur = CURRENCY_CODE[c] ?? ''
         end++
       } else if (c === ' ') {
         const w = wordAt(s, end + 1).toLowerCase()
@@ -654,42 +772,158 @@ export function scanNumberTokens(s: string, forIndex: boolean): NumberToken[] {
         } else if (PERCENT_WORDS.has(w)) {
           percent = true
           end += 1 + w.length
+        } else if (cur === '' && CURRENCY_CODE[w] !== undefined && w.length === 3) {
+          cur = CURRENCY_CODE[w]!
+          end += 1 + w.length
         }
       }
-      decorated = cur || percent || exp > 0
+      // HARDENING(R-M2): a measurement unit is part of the value ("5 mg" is
+      // not "5 g"; "500mg" is not "500mcg"; "25 basis points" is not "25%").
+      if (!percent && cur === '' && exp === 0) {
+        const u = measureUnitAt(s, end)
+        if (u !== null) {
+          mu = u.unit
+          end = u.end
+        }
+      }
     }
 
     // Lone 0 / 1 are too noisy (kept when they carry a currency, %, or unit).
     const lone = !exact && frac === '' && (int === '0' || int === '1')
+    const decorated = cur !== '' || percent || exp > 0 || mu !== ''
 
     // Unit word: "47 customers", "3 days". Captured into the span for display
     // only — the lookup compares the value. Function words are not units
     // ("47 and", "3.5 today" used to be extracted as such).
     let unit = false
-    if (!exact && !forIndex && !percent && exp === 0) {
+    if (!exact && !forIndex && !percent && exp === 0 && mu === '') {
       let u = end
       while (u < s.length && u - end < 4 && /\s/.test(s.charAt(u))) u++
       if (u > end) {
         const w = wordAt(s, u)
         const lw = w.toLowerCase()
-        if (w.length >= 2 && !DEFAULT_STOPWORDS.has(lw) && !FUNCTION_WORDS.has(lw) && !NOT_UNITS.has(lw) && !isUncasedStop(w)) {
+        if (w.length >= 2 && !DEFAULT_STOPWORDS.has(lw) && !FUNCTION_WORDS.has(lw) && !NOT_UNITS.has(lw) && !isUncasedStop(w) && CURRENCY_CODE[lw] === undefined) {
           unit = true
           end = u + w.length
         }
       }
     }
 
-    if (!forIndex) {
-      if (lone && !decorated && !unit) continue
+    // Dropped after range marking: a lone "1" in "1-2 days" is a range end.
+    const drop = !forIndex && ((lone && !decorated && !unit) ||
       // HARDENING(F14): Markdown / plain list markers ("2. Second step") are
       // not claims.
-      if (!decorated && !unit && frac === '' && isListMarker(s, start0, start0 + raw.length)) continue
-    }
+      (!decorated && !unit && frac === '' && isListMarker(s, start0, start0 + raw.length)))
 
     const key = exact ? null : canonKey(neg, int, frac, exp)
-    out.push({ text: s.slice(start, end), type: 'number', start, end, key, percent, unit })
+    const tok: NumberToken = { text: s.slice(start, end), type: 'number', start, end, key, percent, unit }
+    if (cur !== '') tok.cur = cur
+    if (mu !== '') tok.mu = mu
+    if (drop) tok.drop = true
+    out.push(tok)
   }
+  markRanges(s, out)
+  return out.some(t => t.drop === true) ? out.filter(t => t.drop !== true || t.range !== undefined) : out
+}
+
+// HARDENING(R-M2): "10-20", "10–20", "7 to 12": both ends carry the range, and
+// a range end only matches the same range ("20 days" is not "10-20 days").
+function markRanges(s: string, toks: NumberToken[]): void {
+  for (let i = 0; i + 1 < toks.length; i++) {
+    const a = toks[i]!
+    const b = toks[i + 1]!
+    if (a.key === null || b.key === null || a.key === undefined || b.key === undefined) continue
+    if (s.charAt(a.start - 1) === ':' || s.charAt(b.end) === ':') continue // times: 10:00 to 15:00
+    if (a.end > b.start) continue
+    let between = s.slice(a.end, b.start)
+    let bKey = b.key
+    if (/^\s+$/.test(between) && b.text.charAt(0) === '-' && bKey.startsWith('-')) {
+      // "10 - 20": the hyphen was read as b's sign
+      between = ' - '
+      bKey = bKey.slice(1)
+    }
+    if (!RANGE_SEP_RE.test(between)) continue
+    const range = `${a.key}..${bKey}`
+    a.range = range
+    b.range = range
+    if (bKey !== b.key) b.key = bKey
+    i++
+  }
+}
+
+const RANGE_SEP_RE = /^(?:\s{0,2}[-\u{2013}\u{2014}]\s{0,2}|\s{1,3}to\s{1,3})$/iu
+
+// HARDENING(R-H3): bounded, non-nested patterns (linear).
+const PHONE_RE = /(?<![\w+-])(?:\+\d{1,3}[ .-]?)?(?:\(\d{3}\) ?|\d{3}[ .-])\d{3}[ .-]\d{4}(?![\w-])|(?<![\w-])\d{3}-\d{4}(?![\w-])/g
+const ISO_DATE_RE = /(?<![\w-])\d{4}-\d{2}-\d{2}(?![\w-])/g
+
+function spansOf(s: string, re: RegExp): Array<[number, number]> {
+  const out: Array<[number, number]> = []
+  if (!/\d/.test(s)) return out
+  for (const m of s.matchAll(re)) out.push([m.index, m.index + m[0].length])
   return out
+}
+
+function isLetterAt(s: string, i: number): boolean {
+  if (i < 0) return false
+  const cc = s.charCodeAt(i)
+  if (cc < 128) return (cc >= 65 && cc <= 90) || (cc >= 97 && cc <= 122)
+  return /\p{L}/u.test(s.charAt(i))
+}
+
+// HARDENING(R-H3): currency symbol / ISO code → canonical code. "$" is read as
+// USD; a currency-bearing output never matches a different currency.
+const CURRENCY_CODE: Readonly<Record<string, string>> = {
+  '$': 'USD', '€': 'EUR', '£': 'GBP', '¥': 'JPY', '₪': 'ILS', '₽': 'RUB', '₹': 'INR',
+  usd: 'USD', eur: 'EUR', gbp: 'GBP', jpy: 'JPY', ils: 'ILS', nis: 'ILS', rub: 'RUB',
+  inr: 'INR', cad: 'CAD', aud: 'AUD', chf: 'CHF', cny: 'CNY',
+}
+
+function codeBefore(s: string, start: number): string {
+  if (start < 4 || s.charAt(start - 1) !== ' ') return ''
+  const w = s.slice(start - 4, start - 1)
+  if (!/^[A-Za-z]{3}$/.test(w) || isWordAt(s, start - 5)) return ''
+  return CURRENCY_CODE[w.toLowerCase()] !== undefined ? w : ''
+}
+
+// HARDENING(R-M2): closed list of measurement units → canonical unit.
+const MEASURE_UNITS: ReadonlyMap<string, string> = new Map([
+  ['mg', 'mg'], ['g', 'g'], ['kg', 'kg'], ['mcg', 'mcg'], ['µg', 'mcg'], ['μg', 'mcg'], ['ug', 'mcg'],
+  ['lb', 'lb'], ['lbs', 'lb'], ['oz', 'oz'], ['ml', 'ml'], ['l', 'l'],
+  ['km', 'km'], ['m', 'm'], ['cm', 'cm'], ['mm', 'mm'], ['mi', 'mi'], ['ft', 'ft'], ['in', 'in'],
+  ['ms', 'ms'], ['s', 's'], ['sec', 's'], ['secs', 's'], ['second', 's'], ['seconds', 's'],
+  ['min', 'min'], ['mins', 'min'], ['minute', 'min'], ['minutes', 'min'],
+  ['h', 'h'], ['hr', 'h'], ['hrs', 'h'], ['hour', 'h'], ['hours', 'h'],
+  ['day', 'd'], ['days', 'd'], ['week', 'wk'], ['weeks', 'wk'], ['month', 'mo'], ['months', 'mo'],
+  ['year', 'yr'], ['years', 'yr'], ['bp', 'bps'], ['bps', 'bps'],
+  ['kb', 'kb'], ['mb', 'mb'], ['gb', 'gb'], ['tb', 'tb'], ['kwh', 'kwh'],
+])
+// written glued only: "5in" is inches, "5 in the box" is not
+const GLUED_ONLY: ReadonlySet<string> = new Set(['in'])
+const UNIT_WORD_AT = /[\p{L}µ]{1,8}/uy
+
+function measureUnitAt(s: string, end: number): { unit: string; end: number } | null {
+  let u = end
+  while (u < s.length && u - end < 2 && (s.charAt(u) === ' ' || s.charAt(u) === '\t')) u++
+  const glued = u === end
+  // degrees: "20°C", "20 °F"
+  if (s.charAt(u) === '°' && /[cfCF]/.test(s.charAt(u + 1)) && !isWordAt(s, u + 2)) {
+    return { unit: '°' + s.charAt(u + 1).toLowerCase(), end: u + 2 }
+  }
+  UNIT_WORD_AT.lastIndex = u
+  const m = UNIT_WORD_AT.exec(s)
+  if (!m || isWordAt(s, u + m[0].length)) return null
+  const w = m[0].toLowerCase()
+  if (w === 'basis') {
+    const rest = /^\s{1,3}points?\b/i.exec(s.slice(u + 5, u + 16))
+    return rest ? { unit: 'bps', end: u + 5 + rest[0].length } : null
+  }
+  const unit = MEASURE_UNITS.get(w)
+  if (unit === undefined) return null
+  if (GLUED_ONLY.has(w) && !glued) return null
+  // a one-letter spaced unit must not start a sentence-like word sequence
+  // ("5 s" yes; "5 m." yes) — guaranteed by the boundary test above
+  return { unit, end: u + m[0].length }
 }
 
 // HARDENING(F21): spelled-out numbers. "forty-seven thousand" carried no
@@ -845,6 +1079,8 @@ interface WordTok {
   start: number
   end: number
   kind: 'cap' | 'uncased' | 'other'
+  /** HARDENING(R-F04): written as a possessive (X's). */
+  poss?: true
 }
 
 // HARDENING(F03/F04/F13/F16): proper-noun scan rewritten as one linear pass
@@ -883,7 +1119,9 @@ function scanProperNouns(s: string, stopwords: ReadonlySet<string>, functionWord
     let kind: WordTok['kind'] = 'other'
     if (isUpperU(first) && text.length <= 64 && !/[\p{N}_]/u.test(text) && hasLower(text)) kind = 'cap'
     else if (isSpacedUncased(cp) && !/[\p{N}_]/u.test(text)) kind = 'uncased'
-    toks.push({ text, start, end: start + text.length, kind })
+    const tok: WordTok = { text, start, end: start + text.length, kind }
+    if (poss) tok.poss = true
+    toks.push(tok)
   }
 
   const singles = new Map<string, { hits: WordTok[]; mid: boolean }>()
@@ -915,8 +1153,16 @@ function scanProperNouns(s: string, stopwords: ReadonlySet<string>, functionWord
       const allStop = run.every(t => stopwords.has(t.text.toLowerCase()))
       // At sentence start, require prose to continue after the span so that
       // title-case headings ("Task Complete.", "Next Steps:") are not names.
-      const ok = !allStop && (!atStart || proseFollows(s, toks[j]!.end))
-      if (ok) {
+      // HARDENING(R-F04): a mid-sentence title-case span containing a
+      // CamelCase brand word ("the GitHub Actions workflow", "a PowerShell
+      // Core script") is a product name, not a person or organisation claim:
+      // not extracted. (Chosen over per-word grounding, which could not
+      // clear "GitHub Actions" against ".github/workflows/ci.yml".)
+      const product = !atStart && run.some(t => isCamelBrand(t.text))
+      const ok = !allStop && !product && (!atStart || proseFollows(s, toks[j]!.end))
+      if (product) {
+        // nothing
+      } else if (ok) {
         const start = toks[a]!.start
         const end = toks[j]!.end
         // `initial`: the first word may be an ordinary sentence opener
@@ -927,7 +1173,11 @@ function scanProperNouns(s: string, stopwords: ReadonlySet<string>, functionWord
         for (const t of run) noteSingle(t, false)
       }
     } else if (count === 1) {
-      noteSingle(toks[a]!, !atStart || (a > i && proseFollows(s, toks[a]!.end)))
+      // HARDENING(R-F04): one capitalised word seen once counts as a name only
+      // after a person cue ("approved by Henderson", "with Patel", "Dr. Chen")
+      // or as a possessive ("Henderson's"). "In Python", "the Docker build",
+      // "in Excel", "use PowerShell" are not names. Repeats (>= 2) still are.
+      noteSingle(toks[a]!, toks[a]!.poss === true || personCue(s, toks, a))
     }
     i = j
   }
@@ -945,10 +1195,20 @@ function scanProperNouns(s: string, stopwords: ReadonlySet<string>, functionWord
       let j = i
       while (j + 1 < toks.length && j - i < 2 && toks[j + 1]!.kind === 'uncased' &&
         isNameGap(s, toks[j]!.end, toks[j + 1]!.start) && !isUncasedStop(toks[j + 1]!.text)) j++
+      // HARDENING(R-L1): "הרב כהן יתקיים" — the second word is often the verb.
+      // Two words are taken only with name-like evidence for the second: the
+      // pair recurs in the output, or the second word ends the clause.
+      if (j === i + 2) {
+        const pair = s.slice(toks[i + 1]!.start, toks[j]!.end)
+        const ends = /^\s*(?:[.,;:!?)\]"״\u{2013}\u{2014}]|$)/u.test(s.slice(toks[j]!.end, toks[j]!.end + 3))
+        if (!ends && s.indexOf(pair, toks[j]!.end) === -1 && s.lastIndexOf(pair, toks[i + 1]!.start - 1) === -1) j = i + 1
+      }
       if (j > i) {
         const start = toks[i + 1]!.start
         const end = toks[j]!.end
-        out.push({ text: s.slice(start, end), type: 'proper_noun', start, end })
+        const e: RawEntity = { text: s.slice(start, end), type: 'proper_noun', start, end }
+        if (j === i + 2) e.honorific = t.text
+        out.push(e)
         i = j
         continue
       }
@@ -963,6 +1223,25 @@ function scanProperNouns(s: string, stopwords: ReadonlySet<string>, functionWord
     for (const h of hits) out.push({ text, type: 'proper_noun', start: h.start, end: h.end })
   }
   return out
+}
+
+// HARDENING(R-F04): words that introduce a person.
+const PERSON_CUES: ReadonlySet<string> = new Set(['by', 'with', 'from', 'to', 'per', 'cc'])
+const HONORIFIC_BEFORE = /(?:^|[^\p{L}])(?:Dr|Mr|Mrs|Ms|Prof|Mx|Rabbi|Rav|Rebbetzin|Sir|Dame)\.?[ \t]{1,3}$/u
+
+function personCue(s: string, toks: WordTok[], a: number): boolean {
+  const t = toks[a]!
+  if (HONORIFIC_BEFORE.test(s.slice(Math.max(0, t.start - 14), t.start))) return true
+  if (a === 0) return false
+  const prev = toks[a - 1]!
+  if (!/^[ \t]{1,3}$/.test(s.slice(prev.end, t.start))) return false
+  return PERSON_CUES.has(prev.text.toLowerCase())
+}
+
+// "GitHub", "PowerShell", "JavaScript" (but not "McDonald", "MacArthur", "DeVito")
+function isCamelBrand(w: string): boolean {
+  if (!/^\p{Lu}\p{Ll}+\p{Lu}/u.test(w)) return false
+  return !/^(?:Mc|Mac|De|Di|Da|Du|La|Le|Van|Von|Fitz)\p{Lu}/u.test(w)
 }
 
 function hasLower(text: string): boolean {

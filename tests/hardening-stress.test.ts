@@ -158,7 +158,9 @@ test('F11 date formats compare by calendar value', () => {
 test('F12 a URL is not grounded by a different URL that merely starts with it', () => {
   mustFlag(run('Log in at https://paypal.com now.', 'Phishing report: https://paypal.com.evil.io/login was blocked.'), 'host extension')
   mustFlag(run('See https://example.com/a', 'https://example.com/admin/delete'), 'path prefix mid-segment')
-  mustPass(run('See https://example.com/docs', 'Index: https://example.com/docs/api'), 'whole-segment prefix still ok')
+  // HARDENING(R-L6): a parent path is no longer grounded by a longer context path
+  mustFlag(run('See https://example.com/docs', 'Index: https://example.com/docs/api'), 'whole-segment prefix')
+  mustPass(run('See example.com', 'Index: https://example.com/docs/api'), 'bare host still ok')
 })
 
 test('F13 capitalised function words are not proper nouns', () => {
@@ -264,7 +266,10 @@ test('F22 a date is not grounded by the same day in a different year', () => {
 
 test('F23 URL forms compare canonically (scheme, www, trailing slash, query order)', () => {
   mustPass(run('See https://www.example.com/docs', 'https://example.com/docs'), 'www')
-  mustPass(run('See http://example.com/docs', 'https://example.com/docs/'), 'scheme + trailing slash')
+  // HARDENING(R-L6): the scheme must match when both sides state one
+  mustPass(run('See https://example.com/docs', 'https://example.com/docs/'), 'trailing slash')
+  mustFlag(run('See http://example.com/docs', 'https://example.com/docs/'), 'scheme downgrade')
+  mustPass(run('See example.com/docs', 'https://example.com/docs/'), 'no scheme in output')
   mustPass(run('See https://example.com/s?a=1&b=2', 'https://example.com/s?b=2&a=1'), 'query order')
   mustFlag(run('See https://example.com/s?a=1&b=3', 'https://example.com/s?b=2&a=1'), 'different query value')
 })

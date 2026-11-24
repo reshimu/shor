@@ -8,6 +8,7 @@ import type {
   Level,
   NormalizedContext,
   RawEntity,
+  DateOrder,
 } from './types.js'
 import {
   extract,
@@ -33,6 +34,9 @@ import {
   FUNCTION_WORDS,
   collapseWhitespace,
   foldOutput,
+  FoldLimitError,
+  IMPERATIVES,
+  stripInvisible,
 } from './utils.js'
 import { scanAssertions, claimFamily, hasNegation } from './signals.js'
 
@@ -47,11 +51,31 @@ interface Segment {
   source: string | undefined
   index: number
   ctx?: NormalizedContext
-  numIdx?: Map<string, Hit[]>
+  numIdx?: Map<string, NumEntry[]>
   wordIdx?: Map<string, Hit[]>
-  dateIdx?: Map<string, Array<{ y: number | null; hit: Hit }>>
+  dateIdx?: Map<string, Array<{ y: number | null; order: 'mdy' | 'dmy' | undefined; hit: Hit }>>
   urlIdx?: Map<string, Array<{ c: CanonUrl; hit: Hit }>>
   lenient?: NormalizedContext
+  /** HARDENING(R-H2): case-preserving view for the URL text fallback. */
+  cased?: NormalizedContext
+}
+
+// HARDENING(R-H3/R-M2): one context number with what qualifies its value.
+interface NumEntry {
+  hit: Hit
+  cur: string
+  pct: boolean
+  mu: string
+  range: string
+  /** the year of an ISO date: matches a bare output number only */
+  iso: boolean
+}
+
+interface LookupEnv {
+  strict: boolean
+  budget: Budget
+  dateOrder: DateOrder
+  maxContext: number
 }
 // A segment whose normalized view has been built.
 type ReadySegment = Segment & { ctx: NormalizedContext }
@@ -72,25 +96,113 @@ const DEFAULT_MAX_ENTITIES = 1_000
 const LOOKUP_BUDGET = 20_000_000 // character comparisons spent on rejected candidates
 // HARDENING(F05): an INDETERMINATE output at least this long is "non-trivial".
 const DEFAULT_INDETERMINATE_FLAG_LENGTH = 280
+// HARDENING(R-M5): segments and per-segment overhead (UTF-16 units).
+const DEFAULT_MAX_SEGMENTS = 1_000
+const SEGMENT_OVERHEAD = 64
+// HARDENING(R-L2): minimum Hebrew/Arabic content words for low_lexical_overlap.
+const MIN_OVERLAP_WORDS = 8
 const VALID_TYPES: ReadonlySet<EntityType> = new Set<EntityType>(['proper_noun', 'identifier', 'number', 'date', 'quoted_string', 'citation', 'url'])
 
 export function classify(input: ClassifyInput): ClassifyResult {
   // HARDENING(F17): never throw on malformed input. An interceptor that throws
   // either crashes the loop or — worse — is wrapped in a catch that lets the
   // action through. Anything unusable is INDETERMINATE *and flagged*.
+  // HARDENING(R-L4): the input and options are copied ONCE, own properties
+  // only, inside try/catch. A Proxy or throwing getter used to escape as an
+  // exception, a getter could return different values on each read, and
+  // inherited (prototype-polluted) properties such as `trusted = false` or
+  // `flagIndeterminate = 'never'` took effect.
+  let snap: InputSnapshot | ClassifyResult
+  try {
+    snap = snapshotInput(input)
+  } catch {
+    return failClosed('invalid_input', 'Invalid input: reading the input or its options threw.')
+  }
+  if (!('opts' in snap)) return snap
+  try {
+    return classifySnapshot(snap)
+  } catch (e) {
+    // HARDENING(R-M4): the context fold passed its size budget.
+    if (e instanceof FoldLimitError) {
+      return failClosed('input_too_large', `Folded context exceeds maxContextLength=${snap.opts.maxContextLength ?? DEFAULT_MAX_CONTEXT_LENGTH}; not classified.`)
+    }
+    return failClosed('invalid_input', 'Input could not be classified.')
+  }
+}
+
+// HARDENING(R-L4): a plain, own-property copy of everything classify reads.
+interface InputSnapshot {
+  output: string
+  segments: Segment[]
+  hasSegs: boolean
+  segWarnings: HallucinationSignal[]
+  opts: ClassifyOptions
+}
+
+function own(o: unknown, k: string): unknown {
+  if (o === null || (typeof o !== 'object' && typeof o !== 'function')) return undefined
+  return Object.prototype.hasOwnProperty.call(o, k) ? (o as Record<string, unknown>)[k] : undefined
+}
+
+function ownStrings(v: unknown, max: number): string[] | undefined {
+  if (typeof v === 'string') return [v]
+  if (!Array.isArray(v)) return undefined
+  const n = Math.min(Number(own(v, 'length')) || 0, max)
+  const out: string[] = []
+  for (let i = 0; i < n; i++) {
+    const w = own(v, String(i))
+    if (typeof w === 'string') out.push(w)
+  }
+  return out
+}
+
+const OPTION_KEYS = [
+  'strict', 'minEntities', 'flagIndeterminate', 'indeterminateFlagLength', 'maxInputLength',
+  'maxContextLength', 'maxEntities', 'strictSignals', 'dateOrder', 'maxSegments',
+] as const
+
+function snapshotInput(input: ClassifyInput): InputSnapshot | ClassifyResult {
   if (input === null || typeof input !== 'object') {
     return failClosed('invalid_input', 'Invalid input: expected { output, context }.')
   }
-  const output0: unknown = input.output
-  if (typeof output0 !== 'string') {
+  const output: unknown = own(input, 'output')
+  if (typeof output !== 'string') {
     return failClosed('invalid_input', 'Invalid input: output must be a string.')
   }
-  const segments = readSegments(input)
-  if (segments === null) {
+  const rawOpts = own(input, 'options')
+  // null prototype: an inherited (polluted) key can never be read back
+  const opts: Record<string, unknown> = Object.create(null) as Record<string, unknown>
+  if (rawOpts !== null && typeof rawOpts === 'object') {
+    for (const k of OPTION_KEYS) {
+      const v = own(rawOpts, k)
+      if (v !== undefined) opts[k] = v
+    }
+    const et = own(rawOpts, 'entityTypes')
+    if (et !== undefined && et !== null) opts.entityTypes = ownStrings(et, 64) ?? []
+    const sw = own(rawOpts, 'stopwords')
+    if (Array.isArray(sw)) opts.stopwords = ownStrings(sw, 100_000)
+    const xs = own(rawOpts, 'extraStopwords')
+    if (Array.isArray(xs)) opts.extraStopwords = ownStrings(xs, 100_000)
+  }
+  const o = opts as ClassifyOptions
+  const maxSegments = positive(o.maxSegments, DEFAULT_MAX_SEGMENTS)
+  const read = readSegments(own(input, 'context'), own(input, 'contextSegments'), maxSegments)
+  if (read === 'too_many') {
+    return failClosed('input_too_large', `contextSegments has more than maxSegments=${maxSegments} entries; not classified.`)
+  }
+  if (read === null) {
     return failClosed('invalid_input', 'Invalid input: context must be a string (or contextSegments an array of { text }).')
   }
-  const opts: ClassifyOptions = (input.options !== null && typeof input.options === 'object') ? input.options : {}
+  return { output, segments: read.segments, hasSegs: read.hasSegs, segWarnings: read.warnings, opts: o }
+}
+
+function classifySnapshot(snap: InputSnapshot): ClassifyResult {
+  const output0 = snap.output
+  const segments = snap.segments
+  const opts = snap.opts
   const strict = Boolean(opts.strict)
+  // HARDENING(R-M3): how an ambiguous numeric date (4/3/2026) is read.
+  const dateOrder: DateOrder = opts.dateOrder === 'mdy' || opts.dateOrder === 'dmy' ? opts.dateOrder : 'either'
   // HARDENING(F06): minEntities 0 / negative / NaN made an output with ZERO
   // entities come back GROUNDED (0 found === 0 total). Anything that is not a
   // number >= 1 now means 1.
@@ -130,8 +242,10 @@ export function classify(input: ClassifyInput): ClassifyResult {
   if (output0.length > maxInput) {
     return failClosed('input_too_large', `Output length ${output0.length} exceeds maxInputLength=${maxInput}; not classified.`)
   }
+  // HARDENING(R-M5): every segment is charged a fixed overhead, so a flood of
+  // empty segments counts against maxContextLength too.
   let ctxLen = 0
-  for (const seg of segments) ctxLen += seg.text.length
+  for (const seg of segments) ctxLen += seg.text.length + (seg.index >= 0 ? SEGMENT_OVERHEAD : 0)
   if (ctxLen > maxContext) {
     return failClosed('input_too_large', `Context length ${ctxLen} exceeds maxContextLength=${maxContext}; not classified.`)
   }
@@ -140,7 +254,11 @@ export function classify(input: ClassifyInput): ClassifyResult {
   }
 
   // HARDENING(F08): fold compatibility forms / zero-width characters first.
-  const output = foldOutput(output0)
+  // HARDENING(R-M4): the fold aborts as soon as it passes maxInputLength.
+  const output = foldOutput(output0, maxInput)
+  if (output === null) {
+    return failClosed('input_too_large', `Folded output exceeds maxInputLength=${maxInput}; not classified.`)
+  }
   const raw = extract(output, stopwords, functionWords)
   const filtered = filterByType(raw, typeFilter)
   const deduped = dedupe(filtered)
@@ -148,23 +266,35 @@ export function classify(input: ClassifyInput): ClassifyResult {
     return failClosed('entity_cap_exceeded', `Output yields ${deduped.length} entities, above maxEntities=${maxEntities}; not classified.`)
   }
 
-  for (const seg of segments) seg.ctx = buildNormalizedContext(seg.text, strict)
-  const trusted = segments.filter(s => s.trusted) as ReadySegment[]
-  const untrusted = segments.filter(s => !s.trusted) as ReadySegment[]
-  const useRefs = input.contextSegments !== undefined && input.contextSegments !== null
+  // HARDENING(R-M4): the folded context shares one budget (FoldLimitError).
+  let foldLeft = maxContext
+  for (const seg of segments) {
+    seg.ctx = buildNormalizedContext(seg.text, strict, foldLeft)
+    foldLeft -= seg.ctx.normalized.length
+  }
+  // HARDENING(R-M5): an empty segment can ground nothing; skip it.
+  const trusted = segments.filter(s => s.trusted && s.ctx!.normalized.length > 0) as ReadySegment[]
+  const untrusted = segments.filter(s => !s.trusted && s.ctx!.normalized.length > 0) as ReadySegment[]
+  const useRefs = snap.hasSegs
   const budget: Budget = { left: LOOKUP_BUDGET }
+  const env: LookupEnv = { strict, budget, dateOrder, maxContext }
+  // HARDENING(R-M5): with many segments, each entity is first looked up once
+  // in the concatenation; only the segments holding a combined hit are then
+  // searched individually (the per-segment lookup still decides).
+  const trustedGroup = groupSegments(trusted, strict, maxContext)
+  const untrustedGroup = groupSegments(untrusted, strict, maxContext)
 
-  const signals: HallucinationSignal[] = []
+  const signals: HallucinationSignal[] = [...snap.segWarnings]
   const entities: Entity[] = []
   const hitInfo: Array<{ seg: ReadySegment; hits: Hit[] } | null> = [] // per entity: { seg, hits } for the co-occurrence / polarity pass
   for (const r of deduped) {
     let res: LookupResult | null = null
     let where: ReadySegment | null = null
-    for (const seg of trusted) {
-      res = lookupEntity(r, seg, strict, budget)
-      if (res !== null) {
-        where = seg
-        break
+    if (r.obfuscated !== true) {
+      const f = findInSegments(r, trusted, trustedGroup, env)
+      if (f !== null) {
+        res = f.res
+        where = f.seg
       }
     }
     const ent: Entity = {
@@ -178,16 +308,17 @@ export function classify(input: ClassifyInput): ClassifyResult {
       if (res.matchedBy !== 'exact') ent.matchedBy = res.matchedBy
       if (useRefs) ent.sourceRef = { index: where!.index, source: where!.source, trusted: true }
       if (res.unitUnverified) signals.push({ kind: 'unit_unverified', text: r.text })
+    } else if (r.obfuscated === true) {
+      // HARDENING(R-H1): never looked up; always flagged (see below).
+      signals.push({ kind: 'obfuscated_entity', text: r.text })
     } else {
       // HARDENING(F18): an entity that only an UNTRUSTED segment contains
       // (the agent's own earlier message, an unverified tool result) is not
       // grounded — but say where it came from.
-      for (const seg of untrusted) {
-        if (lookupEntity(r, seg, strict, budget) !== null) {
-          ent.sourceRef = { index: seg.index, source: seg.source, trusted: false }
-          signals.push({ kind: 'untrusted_source_only', text: r.text })
-          break
-        }
+      const u = findInSegments(r, untrusted, untrustedGroup, env)
+      if (u !== null) {
+        ent.sourceRef = { index: u.seg.index, source: u.seg.source, trusted: false }
+        signals.push({ kind: 'untrusted_source_only', text: r.text })
       }
       if (signals.length < 200 && ent.sourceRef === undefined) signals.push({ kind: 'ungrounded_entity', text: r.text })
     }
@@ -200,7 +331,7 @@ export function classify(input: ClassifyInput): ClassifyResult {
   for (const a of scanAssertions(output)) {
     const family = claimFamily(a.family)
     const supported = trusted.some(seg => family.some(w =>
-      findHits(normalizeText(w, false), lenientView(seg), { tokenBoundary: true, maxHits: 1, budget }).length > 0))
+      findHits(normalizeText(w, false), lenientView(seg, maxContext), { tokenBoundary: true, maxHits: 1, budget }).length > 0))
     if (!supported) {
       assertionSignals.push(a.term)
       signals.push({ kind: 'unsupported_assertion', text: a.term })
@@ -214,8 +345,10 @@ export function classify(input: ClassifyInput): ClassifyResult {
   //    (prefix-tolerant). A faithful summary scores high; a fabrication or an
   //    answer about something else scores low → `low_lexical_overlap`.
   //  - CJK, Thai, … (no word spacing): reported as `unverifiable_script`.
+  // HARDENING(R-L2): a greeting or a one-line question ("שלום! איך אפשר
+  // לעזור היום?") has nothing to ground; the signal needs >= 8 content words.
   const overlap = lexicalOverlap(output, trusted, strict, budget)
-  if (overlap !== null && overlap.total >= 4 && overlap.found / overlap.total < 0.5) {
+  if (overlap !== null && overlap.total >= MIN_OVERLAP_WORDS && overlap.found / overlap.total < 0.5) {
     signals.push({ kind: 'low_lexical_overlap', text: `${overlap.found} of ${overlap.total} Hebrew/Arabic content words occur in context.` })
   }
   const unspaced = countUnspacedUncased(output)
@@ -230,6 +363,9 @@ export function classify(input: ClassifyInput): ClassifyResult {
   const strictSignals = opts.strictSignals === true
   const signalFlag = strictSignals && signals.some(s =>
     s.kind === 'polarity_mismatch' || s.kind === 'unsupported_assertion' || s.kind === 'unit_unverified')
+  const claimFlagged = assertionSignals.length > 0
+  // HARDENING(R-H1): a hidden mark / format character is always flagged.
+  const obfuscated = signals.some(s => s.kind === 'obfuscated_entity')
 
   if (nTotal < minEntities) {
     // HARDENING(F05/F06): INDETERMINATE is no longer silently unflagged. It is
@@ -237,14 +373,18 @@ export function classify(input: ClassifyInput): ClassifyResult {
     // evidence, it carries entities that were looked up and NOT found (below
     // minEntities), it is long, or it is in a script SHOR cannot check.
     // `flagIndeterminate: 'never'` restores the 0.1.1 behaviour.
+    // HARDENING(R-M8): "long" alone no longer flags. A >= 280-char output is
+    // flagged only when it carries digits or capitalised words that no entity
+    // covered (specifics SHOR could not check).
     let flag = false
     if (flagIndeterminate === 'always') flag = true
     else if (flagIndeterminate === 'auto') {
-      flag = assertionSignals.length > 0 ||
+      flag = claimFlagged ||
         nFound < nTotal ||
-        output.trim().length >= flagLen ||
+        (output.trim().length >= flagLen && hasUncheckedSpecifics(output, raw, stopwords, functionWords)) ||
         signals.some(s => s.kind === 'unverifiable_script' || s.kind === 'low_lexical_overlap' || s.kind === 'polarity_mismatch')
     }
+    if (obfuscated || (signalFlag && flagIndeterminate !== 'never')) flag = true
     let explanation = nTotal === 0
       ? 'No extractable entities in output.'
       : `Only ${nTotal} extractable entity/entities — below minEntities=${minEntities}.`
@@ -269,7 +409,7 @@ export function classify(input: ClassifyInput): ClassifyResult {
     score,
     entities,
     explanation: buildExplanation(entities, level),
-    flagForReview: level === 'PARTIAL' || level === 'UNGROUNDED' || signalFlag,
+    flagForReview: level === 'PARTIAL' || level === 'UNGROUNDED' || signalFlag || obfuscated,
   }, signals, assertionSignals, cooccurrenceScore)
 }
 
@@ -313,33 +453,48 @@ function positive(x: unknown, dflt: number): number {
 // user messages) and which are not (the agent's own earlier output). Only
 // trusted segments can ground an entity. A plain `context` string is one
 // trusted segment, exactly as before.
-type LooseSegment = { text?: unknown; trusted?: unknown; source?: unknown }
 
-function readSegments(input: ClassifyInput): Segment[] | null {
+// HARDENING(R-L3/R-L4/R-M5): own properties only, each read once. A segment is
+// trusted only when `trusted` is absent/undefined or exactly `true`; any other
+// value ('false', 0, 'no', null) makes it untrusted and adds an
+// `invalid_input` signal. More than `maxSegments` entries fails closed before
+// any segment is read.
+function readSegments(
+  context: unknown,
+  cs: unknown,
+  maxSegments: number,
+): { segments: Segment[]; hasSegs: boolean; warnings: HallucinationSignal[] } | null | 'too_many' {
   const out: Segment[] = []
-  const cs: unknown = input.contextSegments
+  const warnings: HallucinationSignal[] = []
   const hasSegs = cs !== undefined && cs !== null
-  if (typeof input.context === 'string') {
-    if (!hasSegs || input.context.length > 0) out.push({ text: input.context, trusted: true, source: 'context', index: -1 })
-  } else if (!(hasSegs && ((input.context as unknown) === undefined || (input.context as unknown) === null))) {
+  if (typeof context === 'string') {
+    if (!hasSegs || context.length > 0) out.push({ text: context, trusted: true, source: 'context', index: -1 })
+  } else if (!(hasSegs && (context === undefined || context === null))) {
     return null
   }
   if (hasSegs) {
     if (!Array.isArray(cs)) return null
-    for (let i = 0; i < cs.length; i++) {
-      const s: unknown = cs[i]
-      if (typeof s === 'string') out.push({ text: s, trusted: true, source: undefined, index: i })
-      else if (s !== null && typeof s === 'object' && typeof (s as LooseSegment).text === 'string') {
-        out.push({
-          text: (s as LooseSegment).text as string,
-          trusted: (s as LooseSegment).trusted !== false,
-          source: typeof (s as LooseSegment).source === 'string' ? (s as LooseSegment).source as string : undefined,
-          index: i,
-        })
-      } else return null
+    const n = Number(own(cs, 'length')) || 0
+    if (n > maxSegments) return 'too_many'
+    for (let i = 0; i < n; i++) {
+      const s: unknown = own(cs, String(i))
+      if (typeof s === 'string') {
+        out.push({ text: s, trusted: true, source: undefined, index: i })
+        continue
+      }
+      if (s === null || typeof s !== 'object') return null
+      const text = own(s, 'text')
+      if (typeof text !== 'string') return null
+      const t = own(s, 'trusted')
+      const trusted = t === undefined || t === true
+      if (!trusted && t !== false && warnings.length < 20) {
+        warnings.push({ kind: 'invalid_input', text: `contextSegments[${i}].trusted is not a boolean; segment treated as untrusted.` })
+      }
+      const source = own(s, 'source')
+      out.push({ text, trusted, source: typeof source === 'string' ? source : undefined, index: i })
     }
   }
-  return out
+  return { segments: out, hasSegs, warnings }
 }
 
 // HARDENING(F17): `entityTypes: 'number'` (a bare string) silently filtered
@@ -387,23 +542,67 @@ function stripQuotes(text: string): string {
 
 // Per-segment lazily built indexes of the numbers, dates and URLs that occur
 // in the context, keyed by canonical value.
-function numberIndex(seg: ReadySegment): Map<string, Hit[]> {
+// HARDENING(R-H3/R-M2): a number entry keeps what qualifies its value —
+// currency, percent, measurement unit, range — and phone numbers, ids glued to
+// "LETTERS-", zip codes after a state code and ISO-date parts are not indexed
+// as standalone numbers (the ISO year is kept as a bare-year entry).
+function numberIndex(seg: ReadySegment): Map<string, NumEntry[]> {
   if (seg.numIdx === undefined) {
-    const idx = new Map<string, Hit[]>()
-    const put = (k: string, hit: Hit): void => {
-      const l = idx.get(k)
-      if (l === undefined) idx.set(k, [hit])
-      else if (l.length < 1000) l.push(hit)
-    }
-    for (const t of scanNumberTokens(seg.ctx.normalized, true)) {
-      if (t.key === null) continue
-      const hit: Hit = [t.start, t.end]
-      put(t.key, hit)
-      if (t.percent) put(t.key + '%', hit)
+    const idx = new Map<string, NumEntry[]>()
+    const hay = seg.ctx.normalized
+    for (const t of scanNumberTokens(hay, true)) {
+      if (t.key === null || t.key === undefined) continue
+      if (isZipAfterState(seg.ctx, t.start, t.key)) continue
+      const e: NumEntry = {
+        hit: [t.start, t.end],
+        cur: t.cur ?? '',
+        pct: t.percent,
+        mu: t.mu ?? '',
+        range: t.range ?? '',
+        iso: t.iso === true,
+      }
+      const l = idx.get(t.key)
+      if (l === undefined) idx.set(t.key, [e])
+      else if (l.length < 1000) l.push(e)
     }
     seg.numIdx = idx
   }
   return seg.numIdx
+}
+
+const US_STATES: ReadonlySet<string> = new Set([
+  'al', 'ak', 'az', 'ar', 'ca', 'co', 'ct', 'de', 'fl', 'ga', 'hi', 'id', 'il', 'in', 'ia', 'ks',
+  'ky', 'la', 'me', 'md', 'ma', 'mi', 'mn', 'ms', 'mo', 'mt', 'ne', 'nv', 'nh', 'nj', 'nm', 'ny',
+  'nc', 'nd', 'oh', 'ok', 'or', 'pa', 'ri', 'sc', 'sd', 'tn', 'tx', 'ut', 'vt', 'va', 'wa', 'wv',
+  'wi', 'wy', 'dc',
+])
+
+// "NJ 10001": two upper-case letters (in the ORIGINAL text) naming a US state,
+// then a five-digit number.
+function isZipAfterState(ctx: NormalizedContext, start: number, key: string): boolean {
+  if (key.length !== 5 || start < 3) return false
+  const hay = ctx.normalized
+  if (hay.charAt(start - 1) !== ' ' || isWordChar(hay, start - 4)) return false
+  const code = hay.slice(start - 3, start - 1)
+  if (!US_STATES.has(code.toLowerCase())) return false
+  const o = ctx.offsetMap[start - 3]
+  return o !== undefined && /^[A-Z]{2}$/.test(ctx.original.slice(o, o + 2))
+}
+
+function isWordChar(s: string, i: number): boolean {
+  return i >= 0 && /[\p{L}\p{N}_]/u.test(s.charAt(i))
+}
+
+function numMatch(r: RawEntity, e: NumEntry): boolean {
+  if ((r.range ?? '') !== e.range) return false // a range end matches only the same range
+  if (r.percent === true) return e.pct
+  if (e.pct) return false // a bare number is not a percentage
+  const rc = r.cur ?? ''
+  const rm = r.mu ?? ''
+  if (e.iso) return rc === '' && rm === '' // an ISO year grounds a bare year only
+  if (rc !== '' && (e.mu !== '' || (e.cur !== '' && e.cur !== rc))) return false
+  if (rm !== '' && (e.cur !== '' || (e.mu !== '' && e.mu !== rm))) return false
+  return true
 }
 
 // HARDENING(F21): spelled-out numbers in the context. Built only on demand
@@ -421,14 +620,14 @@ function numberWordIndex(seg: ReadySegment): Map<string, Hit[]> {
   return seg.wordIdx
 }
 
-function dateIndex(seg: ReadySegment): Map<string, Array<{ y: number | null; hit: Hit }>> {
+function dateIndex(seg: ReadySegment): Map<string, Array<{ y: number | null; order: 'mdy' | 'dmy' | undefined; hit: Hit }>> {
   if (seg.dateIdx === undefined) {
-    const idx = new Map<string, Array<{ y: number | null; hit: Hit }>>()
+    const idx = new Map<string, Array<{ y: number | null; order: 'mdy' | 'dmy' | undefined; hit: Hit }>>()
     for (const t of scanDates(seg.ctx.normalized, true)) {
       for (const k of t.keys) {
         const key = `${k.m}-${k.d}`
         const l = idx.get(key)
-        const e = { y: k.y, hit: [t.start, t.end] as Hit }
+        const e = { y: k.y, order: k.order, hit: [t.start, t.end] as Hit }
         if (l === undefined) idx.set(key, [e])
         else if (l.length < 1000) l.push(e)
       }
@@ -438,13 +637,16 @@ function dateIndex(seg: ReadySegment): Map<string, Array<{ y: number | null; hit
   return seg.dateIdx
 }
 
+// HARDENING(R-H2): context URLs are scanned in the RAW segment text (the
+// lenient view is lowercased and accent-folded, so "paypál.com" became
+// "paypal.com") and their hits mapped into normalized coordinates.
 function urlIndex(seg: ReadySegment): Map<string, Array<{ c: CanonUrl; hit: Hit }>> {
   if (seg.urlIdx === undefined) {
     const idx = new Map<string, Array<{ c: CanonUrl; hit: Hit }>>()
-    for (const t of scanUrls(seg.ctx.normalized)) {
+    for (const t of scanUrls(seg.text)) {
       const c = canonUrl(t.text)
       const l = idx.get(c.host)
-      const e = { c, hit: [t.start, t.end] as Hit }
+      const e = { c, hit: toNormalizedHit(seg.ctx, t.start, t.end) }
       if (l === undefined) idx.set(c.host, [e])
       else if (l.length < 1000) l.push(e)
     }
@@ -453,14 +655,100 @@ function urlIndex(seg: ReadySegment): Map<string, Array<{ c: CanonUrl; hit: Hit 
   return seg.urlIdx
 }
 
+// HARDENING(R-M5): the segments concatenated into one lookup view.
+interface SegmentGroup {
+  all: ReadySegment
+  /** start offset of each segment's text inside all.text */
+  starts: number[]
+}
+const GROUP_MIN = 8
+const GROUP_SEP = '\n\u0000\n'
+
+function groupSegments(segs: ReadySegment[], strict: boolean, cap: number): SegmentGroup | null {
+  if (segs.length < GROUP_MIN) return null
+  const starts: number[] = []
+  let pos = 0
+  for (const seg of segs) {
+    starts.push(pos)
+    pos += seg.text.length + GROUP_SEP.length
+  }
+  const text = segs.map(x => x.text).join(GROUP_SEP)
+  const all: ReadySegment = { text, trusted: true, source: undefined, index: -2, ctx: buildNormalizedContext(text, strict, cap + segs.length * GROUP_SEP.length) }
+  return { all, starts }
+}
+
+function findInSegments(
+  r: RawEntity,
+  segs: ReadySegment[],
+  group: SegmentGroup | null,
+  env: LookupEnv,
+): { res: LookupResult; seg: ReadySegment } | null {
+  let order: ReadySegment[] = segs
+  if (group !== null) {
+    const c = lookupEntity(r, group.all, env)
+    if (c === null) return null // not in the concatenation → in no single segment
+    const picked: ReadySegment[] = []
+    const seen = new Set<number>()
+    for (const h of c.hits) {
+      const o = group.all.ctx.offsetMap[h[0]]
+      if (o === undefined) continue
+      let lo = 0
+      let hi = group.starts.length - 1
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1
+        if (group.starts[mid]! <= o) lo = mid
+        else hi = mid - 1
+      }
+      if (!seen.has(lo)) {
+        seen.add(lo)
+        picked.push(segs[lo]!)
+        if (picked.length >= 16) break
+      }
+    }
+    order = picked
+  }
+  for (const seg of order) {
+    const res = lookupEntity(r, seg, env)
+    if (res !== null) return { res, seg }
+  }
+  return null
+}
+
+// original [a, b) → normalized [x, y) through the monotonic offset map
+function toNormalizedHit(ctx: NormalizedContext, a: number, b: number): Hit {
+  const map = ctx.offsetMap
+  let lo = 0
+  let hi = map.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if ((map[mid] as number) < a) lo = mid + 1
+    else hi = mid
+  }
+  const x = lo
+  hi = map.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if ((map[mid] as number) < b) lo = mid + 1
+    else hi = mid
+  }
+  return [x, Math.max(x, lo)]
+}
+
 // Assertion evidence is always matched case-insensitively.
-function lenientView(seg: ReadySegment): NormalizedContext {
+function lenientView(seg: ReadySegment, cap: number): NormalizedContext {
   if (seg.lenient === undefined) {
     seg.lenient = seg.ctx.normalized === seg.ctx.normalized.toLowerCase()
       ? seg.ctx
-      : buildNormalizedContext(seg.text, false)
+      : buildNormalizedContext(seg.text, false, cap)
   }
   return seg.lenient
+}
+
+// HARDENING(R-H2): case-preserving view (URL text fallback).
+function casedView(seg: ReadySegment, strict: boolean, cap: number): NormalizedContext {
+  if (strict) return seg.ctx
+  if (seg.cased === undefined) seg.cased = buildNormalizedContext(seg.text, true, cap)
+  return seg.cased
 }
 
 function textSearch(
@@ -469,12 +757,13 @@ function textSearch(
   strict: boolean,
   budget: Budget,
   extra?: Partial<LookupConstraints>,
+  view?: NormalizedContext,
 ): Hit[] | null {
   if (form.length === 0) return null
   // HARDENING(F01): token boundaries are enforced in lenient mode too. Raw
   // substring matching grounded "47" in "1470", "$5" in "$500", "Ann" in
   // "Annual" and `get_user` in `get_user_admin_token`.
-  const hits = findHits(form, seg.ctx, {
+  const hits = findHits(form, view ?? seg.ctx, {
     tokenBoundary: true,
     singleSentence: strict,
     budget,
@@ -485,32 +774,42 @@ function textSearch(
 
 // Look one extracted entity up in one context segment.
 // Returns null, or { hits (normalized coords), form, matchedBy }.
-function lookupEntity(r: RawEntity, seg: ReadySegment, strict: boolean, budget: Budget): LookupResult | null {
+function lookupEntity(r: RawEntity, seg: ReadySegment, env: LookupEnv): LookupResult | null {
+  const { strict, budget } = env
   switch (r.type) {
     case 'number': {
       // HARDENING(F09): compare numeric VALUES, canonicalised on both sides.
       if (r.key !== null && r.key !== undefined) {
-        const probe = r.percent ? r.key + '%' : r.key
-        const hits = numberIndex(seg).get(probe)
-        if (hits !== undefined) {
+        const entries = (numberIndex(seg).get(r.key) ?? []).filter(e => numMatch(r, e))
+        if (entries.length > 0) {
+          const hits = entries.map(e => e.hit)
           const form = normalizeText(r.text, strict)
           // The unit word ("47 customers") is display-only for matching; if
           // the exact phrase is absent, say so in a signal rather than fail.
-          const hasUnit = r.unit === true
+          // HARDENING(R-M2): likewise a measurement unit the context number
+          // does not state ("38 s" vs `"elapsed": 38`).
+          const hasUnit = r.unit === true || (r.mu !== undefined && entries.every(e => e.mu === ''))
           const exact = hasUnit ? textSearch(form, seg, strict, budget) : null
           if (exact !== null) return { hits: exact, form, matchedBy: 'exact' }
           const h0 = hits[0]!
           const verbatim = !hasUnit && seg.ctx.normalized.slice(h0[0], h0[1]) === form
+          const probe = numberForm(r)
           return { hits, form: verbatim ? form : probe, matchedBy: verbatim ? 'exact' : 'value', unitUnverified: hasUnit }
         }
-        if (!r.percent) {
+        if (!r.percent && r.mu === undefined && r.range === undefined) {
           const whits = numberWordIndex(seg).get(r.key)
-          if (whits !== undefined) return { hits: whits, form: probe, matchedBy: 'value' }
+          if (whits !== undefined) return { hits: whits, form: r.key, matchedBy: 'value' }
         }
       }
+      // HARDENING(R-H3): the text fallback no longer accepts a match that is
+      // the tail of a negative number / range ("500" in "-500", "20 days" in
+      // "10-20 days") or the head of a percentage ("15" in "15%").
       const form = normalizeText(r.text, strict)
-      const hits = textSearch(form, seg, strict, budget)
-      return hits ? { hits, form, matchedBy: 'exact' } : null
+      const hay = seg.ctx.normalized
+      const negOut = form.charAt(0) === '-'
+      const hits = (textSearch(form, seg, strict, budget) ?? []).filter(([a, b]) =>
+        (negOut || hay.charAt(a - 1) !== '-') && (r.percent === true || hay.charAt(b) !== '%'))
+      return hits.length > 0 ? { hits, form, matchedBy: 'exact' } : null
     }
     case 'date': {
       const form = normalizeText(r.text, strict)
@@ -519,11 +818,19 @@ function lookupEntity(r: RawEntity, seg: ReadySegment, strict: boolean, budget: 
       // HARDENING(F11/F22): canonical calendar comparison. A year in the output
       // must match a year in the context (the old "Jan 15" alternate grounded
       // 2024-01-15 against "Jan 15, 2023").
+      // HARDENING(R-M3): ... and a context date WITHOUT a year no longer
+      // grounds an output date with one ("renews January 15, 2031" vs "Jan
+      // 15"). Under dateOrder 'mdy' / 'dmy' only that reading of an ambiguous
+      // numeric date (output or context) is used.
+      const order = env.dateOrder
       const idx = dateIndex(seg)
       for (const k of r.keys ?? []) {
+        if (order !== 'either' && k.order !== undefined && k.order !== order) continue
         const list = idx.get(`${k.m}-${k.d}`)
         if (list === undefined) continue
-        const hits = list.filter(e => k.y === null || e.y === null || e.y === k.y).map(e => e.hit)
+        const hits = list
+          .filter(e => (k.y === null || e.y === k.y) && (order === 'either' || e.order === undefined || e.order === order))
+          .map(e => e.hit)
         if (hits.length > 0) {
           const y = k.y === null ? '' : `${k.y}-`
           return { hits, form: `${y}${String(k.m).padStart(2, '0')}-${String(k.d).padStart(2, '0')}`, matchedBy: 'value' }
@@ -549,36 +856,50 @@ function lookupEntity(r: RawEntity, seg: ReadySegment, strict: boolean, budget: 
     }
     case 'url': {
       // HARDENING(F12/F23): canonical URL comparison against URLs found in the
-      // context. Same host (scheme / "www." ignored), same path or a
-      // whole-segment prefix of it, same query parameters in any order.
-      const u = canonUrl(strict ? r.text : normalizeText(r.text, false))
+      // context; "www." is ignored and query parameters compare in any order.
+      // HARDENING(R-H2/R-L6): the URL is canonicalised from the raw text in
+      // both modes — the host is never accent-folded (an IDN host compares by
+      // its punycode form), the path is case-sensitive, an explicit scheme
+      // must match an explicit scheme, and a context path that continues with
+      // more segments no longer grounds its parent ("/accounts" is not
+      // "/accounts/123/close"). A bare host ("github.com") is still grounded
+      // by any URL on that host.
+      const u = canonUrl(r.text)
       const list = urlIndex(seg).get(u.host)
       if (list !== undefined) {
         const hits: Hit[] = []
+        const bareHost = u.path === '' && u.query === '' && u.frag === ''
         for (const e of list) {
           const c = e.c
-          const pathOK = c.path === u.path ||
-            (u.query === '' && u.frag === '' && c.path.startsWith(u.path + '/'))
+          const schemeOK = u.scheme === '' || c.scheme === '' || u.scheme === c.scheme
+          const pathOK = c.path === u.path || bareHost
           const queryOK = u.query === '' || u.query === c.query
           const fragOK = u.frag === '' || u.frag === c.frag
-          if (pathOK && queryOK && fragOK) hits.push(e.hit)
+          if (schemeOK && pathOK && queryOK && fragOK) hits.push(e.hit)
         }
         if (hits.length > 0) return { hits, form: u.host + u.path + (u.query ? '?' + u.query : ''), matchedBy: 'value' }
+        return null // the host is in context: the canonical comparison decides
       }
       // Fallback for hosts the URL scanner does not recognise in the context
-      // (e.g. "localhost:3000/api"): token-aligned text match, and the match
-      // must not continue into a longer host or path ("example.com.evil.io").
-      let form = normalizeText(r.text, strict)
-      if (form.endsWith('/')) form = form.slice(0, -1)
-      const hay = seg.ctx.normalized
-      const hits = (textSearch(form, seg, strict, budget) ?? []).filter(([a, b]) => {
+      // (e.g. "localhost:3000/api"): case-preserving, token-aligned text
+      // match of an ASCII URL that must not continue into a longer host or
+      // path ("example.com.evil.io", "/api/admin").
+      const rawText = stripInvisible(r.text)
+      if (/[^\x00-\x7F]/.test(rawText)) return null
+      let form = normalizeText(rawText, true)
+      while (form.endsWith('/')) form = form.slice(0, -1)
+      const view = casedView(seg, strict, env.maxContext)
+      const hay = view.normalized
+      const hits = (textSearch(form, seg, strict, budget, undefined, view) ?? []).filter(([a, b]) => {
         const after = hay.charAt(b)
         const before = a > 0 ? hay.charAt(a - 1) : ''
-        if ((after === '.' || after === '-') && /[\p{L}\p{N}]/u.test(hay.charAt(b + 1))) return false
-        if (after === '/' && /[\p{L}\p{N}]/u.test(hay.charAt(b + 1)) && (u.query !== '' || u.frag !== '')) return false
+        if ((after === '.' || after === '-' || after === '/') && /[\p{L}\p{N}]/u.test(hay.charAt(b + 1))) return false
         return before !== '-' && before !== '.'
       })
-      return hits.length > 0 ? { hits, form, matchedBy: 'exact' } : null
+      if (hits.length === 0) return null
+      // locations must be in seg.ctx coordinates
+      const mapped = view === seg.ctx ? hits : hits.map(h => toNormalizedHit(seg.ctx, view.offsetMap[h[0]]!, (view.offsetMap[h[1] - 1] ?? 0) + 1))
+      return { hits: mapped, form, matchedBy: 'exact' }
     }
     case 'citation': {
       const forms = [normalizeText(r.text, strict)]
@@ -596,9 +917,21 @@ function lookupEntity(r: RawEntity, seg: ReadySegment, strict: boolean, budget: 
     case 'proper_noun': {
       const forms = [normalizeText(r.text, strict)]
       // sentence-initial span: the first word may be an ordinary opener
+      // HARDENING(R-M1): ... but only a word that IS an opener — a function
+      // word, calendar word or imperative ("Call Foo now"). Dropping any first
+      // word let "Robert Mueller" be grounded by "Jane Mueller".
       if (r.initial === true) {
         const sp = r.text.search(/\s/)
-        if (sp > 0) forms.push(normalizeText(r.text.slice(sp + 1), strict))
+        const first = sp > 0 ? r.text.slice(0, sp).toLowerCase().replace(/’/g, "'") : ''
+        if (sp > 0 && (FUNCTION_WORDS.has(first) || IMPERATIVES.has(first) || DEFAULT_STOPWORDS.has(first))) {
+          forms.push(normalizeText(r.text.slice(sp + 1), strict))
+        }
+      }
+      // HARDENING(R-L1): "הרב כהן יתקיים" — also try the honorific with the
+      // first word only; not found only when neither form is.
+      if (r.honorific !== undefined) {
+        const sp = r.text.search(/\s/)
+        if (sp > 0) forms.push(normalizeText(`${r.honorific} ${r.text.slice(0, sp)}`, strict))
       }
       // Hebrew / Arabic: the output may carry a one-letter prefix the context lacks
       if (isUncasedText(r.text)) {
@@ -615,6 +948,51 @@ function lookupEntity(r: RawEntity, seg: ReadySegment, strict: boolean, budget: 
   return null
 }
 
+// canonical display form of a number entity's value
+function numberForm(r: RawEntity): string {
+  let f = r.key ?? ''
+  if (r.percent === true) f += '%'
+  if (r.cur !== undefined) f = `${r.cur} ${f}`
+  if (r.mu !== undefined) f += ` ${r.mu}`
+  return f
+}
+
+// HARDENING(R-M8): does the output carry digits or mid-sentence capitalised
+// words that no extracted entity covers (specifics SHOR could not check)?
+function hasUncheckedSpecifics(
+  output: string,
+  raw: RawEntity[],
+  stopwords: ReadonlySet<string>,
+  functionWords: ReadonlySet<string>,
+): boolean {
+  // extractor spans are disjoint and sorted by start: binary search
+  const spans = raw.map(e => [e.start, e.end] as const).sort((x, y) => x[0] - y[0])
+  const covered = (i: number): boolean => {
+    let lo = 0
+    let hi = spans.length - 1
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1
+      const sp = spans[mid]!
+      if (sp[1] <= i) lo = mid + 1
+      else if (sp[0] > i) hi = mid - 1
+      else return true
+    }
+    return false
+  }
+  for (const m of output.matchAll(/\d+/g)) {
+    if (!covered(m.index)) return true
+  }
+  for (const m of output.matchAll(/(?<![\p{L}\p{M}\p{N}_'’])\p{Lu}[\p{L}\p{M}]+/gu)) {
+    const w = m[0].toLowerCase()
+    if (stopwords.has(w) || functionWords.has(w) || covered(m.index)) continue
+    // sentence-initial capitals are ordinary
+    let j = m.index - 1
+    while (j >= 0 && /[\s"'“‘(*_#>\-–—•·[]/u.test(output.charAt(j))) j--
+    if (j < 0 || /[.!?:\n…]/u.test(output.charAt(j))) continue
+    return true
+  }
+  return false
+}
 const UNCASED_PREFIX = 'והבלמשכ'
 
 function isUncasedText(t: string): boolean {

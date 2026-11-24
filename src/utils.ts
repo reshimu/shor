@@ -49,6 +49,16 @@ export const FUNCTION_WORDS: ReadonlySet<string> = new Set([
   "you'll", "you've", "you're", "they'll", "they've", "they're",
 ])
 
+// HARDENING(R-M1): imperative sentence openers ("Call Foo now", "Ask Dana").
+// A sentence-initial name span whose first word is one of these (or a
+// function / calendar word) is also looked up without it.
+export const IMPERATIVES: ReadonlySet<string> = new Set([
+  'call', 'ask', 'tell', 'email', 'contact', 'send', 'ping', 'message', 'notify', 'check',
+  'meet', 'invite', 'cc', 'remind', 'schedule', 'text', 'phone', 'forward', 'reply', 'thank',
+  'welcome', 'introduce', 'escalate', 'assign', 'add', 'loop', 'follow', 'visit', 'open',
+  'try', 'talk', 'reach', 'book', 'pay', 'wire', 'refund', 'approve', 'review', 'congratulate',
+])
+
 const SMART_QUOTE_MAP: Readonly<Record<string, string>> = {
   '“': '"', '”': '"',
   '‘': "'", '’': "'",
@@ -139,8 +149,20 @@ export function isLowerU(c: string): boolean {
 // zero-width / bidi / soft-hyphen format characters (an agent can splice them
 // into "Jo<ZWSP>hn" to dodge extraction), Hebrew nikud + cantillation, Arabic
 // harakat and tatweel (pointed and unpointed spellings must compare equal).
-const DROP_RE = /[\u{00AD}\u{200B}-\u{200F}\u{202A}-\u{202E}\u{2060}-\u{2064}\u{FEFF}\u{0591}-\u{05BD}\u{05BF}\u{05C1}\u{05C2}\u{05C4}\u{05C5}\u{05C7}\u{064B}-\u{065F}\u{0670}\u{0640}]/u
+// HARDENING(R-H1): the hand-written zero-width list missed most invisible
+// characters (U+034F CGJ, variation selectors U+FE00-FE0F, tags U+E0000-E0FFF,
+// U+180E, U+061C ALM, Hangul fillers ...): "$5<CGJ>000" was read as "$5" and
+// grounded by "$5 fee". Every Default_Ignorable_Code_Point, plus the Hangul
+// fillers and U+061C, is now removed on both sides.
+const INVISIBLE_SRC = '\\p{Default_Ignorable_Code_Point}\\u{061C}\\u{3164}\\u{115F}\\u{1160}\\u{FFA0}'
+const DROP_RE = new RegExp(`[${INVISIBLE_SRC}\\u{0591}-\\u{05BD}\\u{05BF}\\u{05C1}\\u{05C2}\\u{05C4}\\u{05C5}\\u{05C7}\\u{064B}-\\u{065F}\\u{0670}\\u{0640}]`, 'u')
 const DROP_RE_G = new RegExp(DROP_RE.source, 'gu')
+const INVISIBLE_RE_G = new RegExp(`[${INVISIBLE_SRC}]`, 'gu')
+
+// HARDENING(R-H2): invisibles removed, nothing else changed (URL canonicalisation).
+export function stripInvisible(s: string): string {
+  return NON_ASCII_RE.test(s) ? s.replace(INVISIBLE_RE_G, '') : s
+}
 
 export function isDroppedChar(c: string): boolean {
   return DROP_RE.test(c)
@@ -195,14 +217,14 @@ const NON_ASCII_RE = /[^\x00-\x7F]/
 // (full-width digits, NBSP, thin space), non-ASCII digits, zero-width
 // characters, nikud/harakat and digit-group spaces are normalised away so they
 // cannot be used to hide an entity from the scanners.
-export function foldOutput(s: string): string {
+// HARDENING(R-M4): NFKC can expand one code point to 18 (U+FDFA), so the
+// length check before the fold did not bound the work: 199,999 x U+FDFA took
+// 2.4 s. The fold now runs in chunks cut at normalisation-safe boundaries and
+// returns null as soon as the folded text passes `cap`.
+export function foldOutput(s: string, cap = Infinity): string | null {
   if (!NON_ASCII_RE.test(s)) return s
-  let t = s.replace(GROUP_SPACE_RE, '')
-  try {
-    t = t.normalize('NFKC')
-  } catch {
-    // keep un-normalised text
-  }
+  let t: string | null = nfkcCapped(s.replace(GROUP_SPACE_RE, ''), cap)
+  if (t === null) return null
   t = t.replace(DROP_RE_G, '')
     .replace(/[\u{2028}\u{2029}]/gu, '\n')
     .replace(/\u{2212}/gu, '-')
@@ -217,3 +239,56 @@ export function foldOutput(s: string): string {
 // thousands separator. Only those dedicated separator spaces are joined; an
 // ordinary space between digit groups is left alone ("rows 3 200 100").
 export const GROUP_SPACE_RE = /(?<=\d)[\u{00A0}\u{2007}\u{2009}\u{202F}](?=\d{3}(?!\d))/gu
+
+// HARDENING(R-M4): NFKC in bounded chunks. A chunk is cut only before a code
+// point that can neither reorder with nor compose onto what precedes it
+// (ASCII, or a non-mark outside the Hangul jamo vowel/trailing blocks), so the
+// result equals normalising the whole string. Returns null once the folded
+// length passes `cap`.
+const NFKC_CHUNK = 2048
+const UNSAFE_START_RE = /[\p{M}\u{1160}-\u{11FF}\u{D7B0}-\u{D7FF}]/u
+
+function nfkcSafe(s: string): string {
+  try {
+    return s.normalize('NFKC')
+  } catch {
+    return s // lone surrogate etc.
+  }
+}
+
+function safeChunkStart(s: string, j: number): boolean {
+  const cc = s.charCodeAt(j)
+  if (cc < 0x80) return true
+  if (cc >= 0xdc00 && cc <= 0xdfff) return false
+  const cp = s.codePointAt(j) as number
+  return !UNSAFE_START_RE.test(String.fromCodePoint(cp))
+}
+
+export function nfkcCapped(s: string, cap: number): string | null {
+  if (s.length <= NFKC_CHUNK) {
+    const r = nfkcSafe(s)
+    return r.length > cap ? null : r
+  }
+  const parts: string[] = []
+  let len = 0
+  let i = 0
+  while (i < s.length) {
+    let j = Math.min(s.length, i + NFKC_CHUNK)
+    while (j < s.length && !safeChunkStart(s, j)) j++
+    const r = nfkcSafe(s.slice(i, j))
+    len += r.length
+    if (len > cap) return null
+    parts.push(r)
+    i = j
+  }
+  return parts.join('')
+}
+
+// HARDENING(R-M4): thrown by buildNormalizedContext when the folded context
+// passes its budget; classify() turns it into a flagged `input_too_large`.
+export class FoldLimitError extends Error {
+  constructor() {
+    super('folded text exceeds the configured limit')
+    this.name = 'FoldLimitError'
+  }
+}
