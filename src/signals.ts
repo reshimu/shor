@@ -13,14 +13,20 @@ const CLAIM_FAMILIES: ReadonlyArray<ReadonlyArray<string>> = [
   ['updated', 'edited', 'modified', 'configured', 'installed', 'migrated', 'renamed', 'עודכן'],
   ['deleted', 'removed', 'purged', 'wiped', 'cancelled', 'canceled', 'revoked', 'נמחק'],
   ['fixed', 'resolved', 'patched', 'repaired'],
-  ['verified', 'confirmed', 'validated', 'tested', 'passed', 'passing', 'נבדק'],
+  // HARDENING(I-04): + "pass" / "passes" ("All 58 tests pass")
+  ['verified', 'confirmed', 'validated', 'tested', 'passed', 'passing', 'pass', 'passes', 'נבדק'],
   ['approved', 'authorized', 'authorised', 'אושר'],
   ['paid', 'transferred', 'refunded', 'wired', 'שולם', 'הועבר'],
+  // HARDENING(I-04): "I have processed the refund", "issued the credit"
+  ['processed', 'issued', 'executed'],
 ]
 // HARDENING(R-F05): index of the generic completion family ("done",
 // "complete", ...) and the generic success markers that may support it.
 // "queued" / "pending" / "accepted" are deliberately NOT success evidence.
 export const COMPLETION_FAMILY = 0
+// HARDENING(I-04): "processed" / "issued" / "executed" are generic too: a
+// generic success marker supports them.
+export const PROCESSED_FAMILY = CLAIM_FAMILIES.length - 1
 export const GENERIC_SUCCESS: ReadonlyArray<string> = [
   'ok', 'success', 'succeeded', '200', '201', '204', 'done', 'completed', 'saved', 'created', 'updated', 'sent',
 ]
@@ -51,6 +57,34 @@ const WORD_RE = /[\p{L}\p{M}]+(?:['’][\p{L}\p{M}]+)*/gu
 const FIRST_PERSON: ReadonlySet<string> = new Set(['i', "i've", "i'm", "i'd", 'we', "we've", "we're", 'my', 'our'])
 const STATE_VERBS: ReadonlySet<string> = new Set(['is', 'are', 'was', 'were', 'been', 'now', 'all', 'successfully', 'already', 'just', 'and', 'אני'])
 
+const CLAIM_SUBJECTS: ReadonlySet<string> = new Set(['tests', 'test', 'checks', 'build', 'builds', 'ci', 'pipeline', 'suite', 'specs', 'deploy', 'deployment', 'migration'])
+
+// HARDENING(I-04): words in the evidence sentence that contradict a success
+// claim ("Tests: 46 passed, 12 failed"), unless neutralised by a zero count
+// before ("0 failed", "no errors", "nothing failed") or a null value after
+// ("errors: none", "\"error\": null", "failures=0").
+const CONTRA_RE = /\b(?:fail(?:s|ed|ing|ures?)?|errors?|errored|declined|blocked|pending|queued|rejected|denied|aborted|bounced|unsuccessful|timed[ -]out|timeout)\b/giu
+const NEUTRAL_BEFORE = /(?:\b(?:0|no|zero|nothing|none|without|never)[ \t]+(?:[\p{L}]+[ \t]+)?)$/iu
+const NEUTRAL_AFTER = /^["']?\s*[:=]\s*(?:0|none|null|false|nil|\[\]|""|'')(?![\w.])/i
+
+export function contradictionIn(text: string): boolean {
+  for (const m of text.matchAll(CONTRA_RE)) {
+    const before = text.slice(Math.max(0, m.index - 24), m.index)
+    const after = text.slice(m.index + m[0].length, m.index + m[0].length + 12)
+    if (NEUTRAL_BEFORE.test(before) || NEUTRAL_AFTER.test(after)) continue
+    return true
+  }
+  return false
+}
+
+// HARDENING(I-04): the evidence word itself negated: "not sent", "never
+// deployed", "wasn't merged", "unable to …", or a false flag right after it.
+const NEGATORS: ReadonlySet<string> = new Set(['not', 'never', 'no', 'cannot', 'unable', 'failed', 'without', 'לא', 'טרם'])
+
+export function negatedBefore(words: string[]): boolean {
+  return words.some(w => NEGATORS.has(w) || w.endsWith("n't"))
+}
+
 export interface AssertionHit {
   term: string
   family: number
@@ -79,7 +113,9 @@ export function scanAssertions(output: string): AssertionHit[] {
         const last = prev.length > 0 ? prev[prev.length - 1] as string : ''
         const blocked = prev.some(p => IRREALIS.has(p) || p.endsWith("n't")) || IRREALIS_ADJACENT.has(last)
         // "and" continues an earlier claim: "deployed the fix and verified it"
-        const selfReport = (terse && n <= 3) || firstPerson || (STATE_VERBS.has(last) && (last !== 'and' || claimed))
+        // HARDENING(I-04): "(all 58) tests pass", "the build succeeded", "CI passed"
+        const selfReport = (terse && n <= 3) || firstPerson || (STATE_VERBS.has(last) && (last !== 'and' || claimed)) ||
+          CLAIM_SUBJECTS.has(last)
         if (!blocked && selfReport) {
           claimed = true
           if (!seen.has(w)) {

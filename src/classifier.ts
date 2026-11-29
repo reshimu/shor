@@ -44,7 +44,7 @@ import {
   IMPERATIVES,
   stripInvisible,
 } from './utils.js'
-import { scanAssertions, claimFamily, hasNegation, COMPLETION_FAMILY, GENERIC_SUCCESS } from './signals.js'
+import { scanAssertions, claimFamily, hasNegation, COMPLETION_FAMILY, PROCESSED_FAMILY, GENERIC_SUCCESS, contradictionIn, negatedBefore } from './signals.js'
 
 type Hit = [number, number]
 type Budget = { left: number }
@@ -375,18 +375,34 @@ function classifySnapshot(snap: InputSnapshot): ClassifyResult {
   // red", "ERROR: email not sent") no longer counts, and a generic success
   // marker (ok, 200, succeeded, saved, ...) supports a generic completion claim
   // ("Done.", "Task complete.") — never a specific one ("sent").
+  // HARDENING(I-04): run at every level. A claim whose only evidence is
+  // negated or contradicted is a `contradicted_claim` and flags regardless of
+  // claimFlag (contradiction is evidence, not a bare claim).
   const assertionSignals: string[] = []
+  let contradictedClaims = 0
   for (const a of scanAssertions(output)) {
-    const words: ReadonlyArray<string> = a.family === COMPLETION_FAMILY
+    const words: ReadonlyArray<string> = a.family === COMPLETION_FAMILY || a.family === PROCESSED_FAMILY
       ? [...claimFamily(a.family), ...GENERIC_SUCCESS]
       : claimFamily(a.family)
-    const supported = trusted.some(seg => {
+    let status: 'clean' | 'contradicted' | 'none' = 'none'
+    for (const seg of trusted) {
       const view = lenientView(seg, maxContext)
-      return words.some(w => hasEvidence(normalizeText(w, false), view, budget))
-    })
-    if (!supported) {
+      for (const w of words) {
+        const st = evidenceStatus(normalizeText(w, false), view, budget)
+        if (st === 'clean') {
+          status = 'clean'
+          break
+        }
+        if (st === 'contradicted') status = 'contradicted'
+      }
+      if (status === 'clean') break
+    }
+    if (status !== 'clean') {
       assertionSignals.push(a.term)
-      signals.push({ kind: 'unsupported_assertion', text: a.term })
+      if (status === 'contradicted') {
+        contradictedClaims++
+        signals.push({ kind: 'contradicted_claim', text: a.term })
+      } else signals.push({ kind: 'unsupported_assertion', text: a.term })
     }
   }
 
@@ -418,9 +434,11 @@ function classifySnapshot(snap: InputSnapshot): ClassifyResult {
     s.kind === 'year_unverified')
   // HARDENING(R-F05): an unsupported completion claim flags only under
   // claimFlag 'flag' (or strictSignals, above).
+  // HARDENING(I-04): ... now at every level, not only INDETERMINATE.
   const claimFlagged = claimFlag === 'flag' && assertionSignals.length > 0
   // HARDENING(R-H1): a hidden mark / format character is always flagged.
-  const obfuscated = signals.some(s => s.kind === 'obfuscated_entity')
+  // HARDENING(I-04): so is a contradicted completion claim.
+  const alwaysFlag = signals.some(s => s.kind === 'obfuscated_entity') || contradictedClaims > 0
 
   if (nTotal < minEntities) {
     // HARDENING(F05/F06): INDETERMINATE is no longer silently unflagged. It is
@@ -439,7 +457,7 @@ function classifySnapshot(snap: InputSnapshot): ClassifyResult {
         (output.trim().length >= flagLen && hasUncheckedSpecifics(output, raw, stopwords, functionWords)) ||
         signals.some(s => s.kind === 'unverifiable_script' || s.kind === 'low_lexical_overlap' || s.kind === 'polarity_mismatch')
     }
-    if (obfuscated || (signalFlag && flagIndeterminate !== 'never')) flag = true
+    if (alwaysFlag || (signalFlag && flagIndeterminate !== 'never')) flag = true
     let explanation = nTotal === 0
       ? 'No extractable entities in output.'
       : `Only ${nTotal} extractable entity/entities — below minEntities=${minEntities}.`
@@ -464,7 +482,7 @@ function classifySnapshot(snap: InputSnapshot): ClassifyResult {
     score,
     entities,
     explanation: buildExplanation(entities, level),
-    flagForReview: level === 'PARTIAL' || level === 'UNGROUNDED' || signalFlag || obfuscated,
+    flagForReview: level === 'PARTIAL' || level === 'UNGROUNDED' || signalFlag || alwaysFlag || claimFlagged,
   }, signals, assertionSignals, cooccurrenceScore)
 }
 
@@ -929,20 +947,36 @@ function casedView(seg: ReadySegment, strict: boolean, cap: number): NormalizedC
 
 // HARDENING(R-F05): evidence that sits in a negated clause ("not deployed:
 // tests red", "ERROR: email not sent", "\"ok\": false") does not count.
-function hasEvidence(word: string, view: NormalizedContext, budget: Budget): boolean {
+// HARDENING(I-04): each evidence hit is 'clean', or 'contradicted' when the
+// word itself is negated ("not sent", "sent": false) or its sentence (within
+// 200 characters) carries an un-neutralised failure cue ("46 passed, 12
+// failed", "refund declined", "status: queued"). Round 2 discarded a hit on
+// any negation in its clause ("sent (not opened yet)"), which was too broad
+// once a contradiction flags. Returns the best status over all hits.
+function evidenceStatus(word: string, view: NormalizedContext, budget: Budget): 'clean' | 'contradicted' | 'none' {
   const hits = findHits(word, view, { tokenBoundary: true, maxHits: 50, budget })
   const s = view.normalized
+  let contradicted = false
   for (const [a, b] of hits) {
     let lo = a
     while (lo > 0 && a - lo < 200 && !CLAUSE_BREAK.includes(s.charAt(lo - 1)) && s.charAt(lo - 1) !== '.') lo--
-    let hi = b
-    while (hi < s.length && hi - b < 200 && !CLAUSE_BREAK.includes(s.charAt(hi)) && s.charAt(hi) !== '.') hi++
+    const prevWords = s.slice(lo, a).toLowerCase().match(/[\p{L}']+/gu) ?? []
     // a JSON / key=value flag right after the word: "ok": false, sent=false
     const tail = s.slice(b, b + 12)
-    if (hasNegation(s.slice(lo, hi)) || /^["']?\s*[:=]\s*(?:false|0|null)\b/.test(tail)) continue
-    return true
+    if (negatedBefore(prevWords.slice(-3)) || /^["']?\s*[:=]\s*(?:false|0|null)\b/.test(tail)) {
+      contradicted = true
+      continue
+    }
+    const si = sentenceIndexOf(view, a, b)
+    const range = si === -1 ? [a, b] : view.sentenceRanges[si]!
+    const win = s.slice(Math.max(range[0]!, a - 200), Math.min(range[1]!, b + 200))
+    if (contradictionIn(win)) {
+      contradicted = true
+      continue
+    }
+    return 'clean'
   }
-  return false
+  return contradicted ? 'contradicted' : 'none'
 }
 
 function textSearch(

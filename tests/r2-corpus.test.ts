@@ -43,8 +43,11 @@ describe('R-T1 corpus regression', () => {
     assert.deepEqual(f.filter(id => !(id in ALLOWED_FAITHFUL)), [], 'unexpected faithful flags')
     assert.ok(f.length <= 16, `faithful flagged ${f.length}`)
   })
-  it("faithful under claimFlag 'flag': only the allow-list plus four claim-only acks", () => {
-    const extra = ['tool03', 'ack05', 'ack06', 'ack07']
+  it("faithful under claimFlag 'flag': only the allow-list plus seven claim-only cases", () => {
+    // HARDENING(I-04): claimFlag 'flag' now applies at every level, so three GROUNDED
+    // outputs whose specific claim (updated / created / drafted) has only generic
+    // evidence join the list.
+    const extra = ['tool03', 'ack05', 'ack06', 'ack07', 'chat11', 'tool02', 'mail01']
     const f = flagged(corpus.faithful, { claimFlag: 'flag' })
     assert.deepEqual(f.filter(id => !(id in ALLOWED_FAITHFUL) && !extra.includes(id)), [])
   })

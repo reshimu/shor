@@ -118,6 +118,8 @@ export interface HallucinationSignal {
     | 'obfuscated_entity'
     /** HARDENING(R3-6): an output date's year is not stated in the matching context date or its segment. */
     | 'year_unverified'
+    /** HARDENING(I-04): a completion claim whose evidence in trusted context is negated or contradicted; always flags. */
+    | 'contradicted_claim'
   text: string
 }
 
