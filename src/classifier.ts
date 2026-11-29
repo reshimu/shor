@@ -1050,7 +1050,13 @@ function lookupEntity(r: RawEntity, seg: ReadySegment, env: LookupEnv): LookupRe
       const hits = (textSearch(form, seg, strict, budget) ?? []).filter(([a, b]) =>
         (negOut || hay.charAt(a - 1) !== '-') && (r.percent === true || hay.charAt(b) !== '%') &&
         (r.range !== undefined || !RANGE_HEAD_RE.test(hay.slice(b, b + 8))))
-      return hits.length > 0 ? { hits, form, matchedBy: 'exact' } : null
+      if (hits.length > 0) return { hits, form, matchedBy: 'exact' }
+      // HARDENING(R3 faithful): "version 2.4.1" vs "v2.4.1"
+      if (r.key === null && /^\d{1,6}(?:\.\d{1,6}){1,6}$/.test(form)) {
+        const vhits = textSearch(`v${form}`, seg, strict, budget)
+        if (vhits) return { hits: vhits, form: `v${form}`, matchedBy: 'exact' }
+      }
+      return null
     }
     case 'date': {
       const form = normalizeText(r.text, strict)
