@@ -23,6 +23,8 @@ import {
   scanPhones,
   scanIds,
   ID_SHAPE_RE,
+  scanEmails,
+  EMAIL_SHAPE_RE,
 } from './extractor.js'
 import type { CanonUrl } from './extractor.js'
 import {
@@ -59,6 +61,8 @@ interface Segment {
   wordIdx?: Map<string, Hit[]>
   dateIdx?: Map<string, Array<{ y: number | null; order: 'mdy' | 'dmy' | undefined; hit: Hit }>>
   urlIdx?: Map<string, Array<{ c: CanonUrl; hit: Hit }>>
+  /** HARDENING(I-11): lowercased e-mail address → hits */
+  emailIdx?: Map<string, Hit[]>
   /** HARDENING(R3-6): year → whether it occurs in this segment */
   years?: Map<number, boolean>
   /** HARDENING(R3-5/R3-12): national digits (and the last 7 of a 10-digit number) → phones */
@@ -805,6 +809,22 @@ function urlIndex(seg: ReadySegment): Map<string, Array<{ c: CanonUrl; hit: Hit 
   return seg.urlIdx
 }
 
+// HARDENING(I-11): e-mail addresses in the raw segment text, lowercased.
+function emailIndex(seg: ReadySegment): Map<string, Hit[]> {
+  if (seg.emailIdx === undefined) {
+    const idx = new Map<string, Hit[]>()
+    for (const t of scanEmails(seg.text)) {
+      const k = t.text.toLowerCase()
+      const l = idx.get(k)
+      const hit = toNormalizedHit(seg.ctx, t.start, t.end)
+      if (l === undefined) idx.set(k, [hit])
+      else if (l.length < 1000) l.push(hit)
+    }
+    seg.emailIdx = idx
+  }
+  return seg.emailIdx
+}
+
 // HARDENING(R-M5): the segments concatenated into one lookup view.
 interface SegmentGroup {
   all: ReadySegment
@@ -1075,6 +1095,12 @@ function lookupEntity(r: RawEntity, seg: ReadySegment, env: LookupEnv): LookupRe
       // more segments no longer grounds its parent ("/accounts" is not
       // "/accounts/123/close"). A bare host ("github.com") is still grounded
       // by any URL on that host.
+      // HARDENING(I-11): an e-mail address is compared whole, not by its domain.
+      if (EMAIL_SHAPE_RE.test(r.text)) {
+        const form = r.text.toLowerCase()
+        const hits = emailIndex(seg).get(form)
+        return hits !== undefined ? { hits, form, matchedBy: 'exact' } : null
+      }
       const u = canonUrl(r.text)
       const list = urlIndex(seg).get(u.host)
       if (list !== undefined) {

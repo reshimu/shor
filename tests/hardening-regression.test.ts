@@ -72,7 +72,8 @@ test('R08 README url example and trailing slash', () => {
   assert.equal(run('See https://example.com/docs for the API spec.', 'The docs live at https://example.com/docs.').level, 'GROUNDED')
   assert.equal(run('See https://example.com/ now.', 'The site https://example.com is up.').level, 'GROUNDED')
   assert.equal(run('See https://evil.example.net/x now.', 'The site https://example.com is up.').level, 'UNGROUNDED')
-  assert.deepEqual(triples(run('Send to bob@evil.com now.', 'contact: alice@corp.com')), [['evil.com', 'url', false]])
+  // HARDENING(I-11): the whole address is the entity
+  assert.deepEqual(triples(run('Send to bob@evil.com now.', 'contact: alice@corp.com')), [['bob@evil.com', 'url', false]])
 })
 
 test('R09 README proper_noun example', () => {

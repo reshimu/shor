@@ -63,6 +63,7 @@ export function extract(
   if (output.length === 0) return []
 
   const candidates: PriorityCandidate[] = []
+  collect(candidates, scanEmails(output))
   collect(candidates, scanUrls(output))
   collect(candidates, scanQuotedStrings(output))
   collect(candidates, scanCitations(output))
@@ -182,6 +183,26 @@ function punycodeHost(host: string): string {
   } catch {
     return host
   }
+}
+
+// HARDENING(I-11): e-mail addresses. Read as a URL on their domain, so
+// "mallory@acme.com" was grounded by "dana@acme.com". An address is now one
+// entity, compared whole (local part case-insensitive). Bounded quantifiers,
+// start pinned by the look-behind: linear.
+const EMAIL_RE = /(?<![\w.%+-])[\w.%+-]{1,64}@[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){1,8}(?![\w-])/gi
+export const EMAIL_SHAPE_RE = /^[\w.%+-]{1,64}@[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){1,8}$/i
+
+export function scanEmails(s: string): RawEntity[] {
+  const out: RawEntity[] = []
+  if (s.indexOf('@') === -1) return out
+  for (const m of s.matchAll(EMAIL_RE)) {
+    let text = m[0]
+    while (text.endsWith('.')) text = text.slice(0, -1)
+    const tld = text.slice(text.lastIndexOf('.') + 1)
+    if (!/^[a-z]{2,}$/i.test(tld) || text.startsWith('.')) continue
+    out.push({ text, type: 'url', start: m.index, end: m.index + text.length })
+  }
+  return out
 }
 
 export function scanUrls(s: string): RawEntity[] {
