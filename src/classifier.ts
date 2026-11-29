@@ -386,6 +386,11 @@ function classifySnapshot(snap: InputSnapshot): ClassifyResult {
       : claimFamily(a.family)
     let status: 'clean' | 'contradicted' | 'none' = 'none'
     for (const seg of trusted) {
+      // HARDENING(R4-1): the user's request and the system prompt state what
+      // should happen, never what did ("Make the test suite pass" grounded
+      // "All 58 tests pass"). Such segments supply no completion evidence
+      // (and no contradiction); only tool / result / unlabelled text does.
+      if (isInstructionSource(seg)) continue
       const view = lenientView(seg, maxContext)
       for (const w of words) {
         const st = evidenceStatus(normalizeText(w, false), view, budget)
@@ -953,17 +958,98 @@ function casedView(seg: ReadySegment, strict: boolean, cap: number): NormalizedC
 // failed", "refund declined", "status: queued"). Round 2 discarded a hit on
 // any negation in its clause ("sent (not opened yet)"), which was too broad
 // once a contradiction flags. Returns the best status over all hits.
+// HARDENING(R4-1): a segment labelled as the user's request or the system
+// prompt (source 'user' / 'system', optionally 'user:...' / 'system:...').
+function isInstructionSource(seg: ReadySegment): boolean {
+  if (seg.index < 0 || seg.source === undefined) return false
+  const src = seg.source.trim().toLowerCase()
+  return src === 'user' || src === 'system' || src.startsWith('user:') || src.startsWith('system:')
+}
+
+// HARDENING(R4-1): words that make a clause a request, instruction or intent
+// rather than a reported result, when they occur among the last four words
+// before the evidence word ("should be deployed", "I need you to send",
+// "will be merged", "going to be released", "once it is done").
+const REQUEST_WORDS: ReadonlySet<string> = new Set([
+  'please', 'pls', 'kindly', 'should', 'must', 'shall', 'need', 'needs', 'want', 'wants', 'will', 'would',
+  'could', 'can', 'may', 'might', 'going', 'if', 'once', 'until', 'unless', 'whether', 'ensure', "let's",
+])
+// ... or that open the clause ("Please ...", "Can you ...", "I need you to ...").
+const REQUEST_OPENER_RE = /^(?:please|pls|kindly|can you|could you|would you|will you|i need you|i want you|i'd like you|we need|you should|you must|you need|let's|make sure|ensure|remember to|don't forget)(?![\p{L}])/u
+// A clause opened by a base-form verb followed by its object is an imperative
+// ("Make the test suite pass", "Complete the form", "Get it done"). The object
+// word is required so that status lines ("Build succeeded", "Deploy
+// completed", "Test passed") are not read as commands.
+const IMPERATIVE_VERBS: ReadonlySet<string> = new Set([
+  'make', 'get', 'have', 'let', 'draft', 'write', 'create', 'send', 'email', 'mail', 'deliver', 'submit',
+  'notify', 'deploy', 'release', 'publish', 'ship', 'launch', 'merge', 'push', 'commit', 'save', 'upload',
+  'generate', 'record', 'log', 'update', 'edit', 'modify', 'configure', 'install', 'migrate', 'rename',
+  'delete', 'remove', 'purge', 'wipe', 'cancel', 'revoke', 'fix', 'resolve', 'patch', 'repair', 'verify',
+  'confirm', 'validate', 'test', 'run', 'approve', 'authorize', 'authorise', 'pay', 'transfer', 'refund',
+  'wire', 'process', 'issue', 'execute', 'complete', 'finish', 'do', 'open', 'add', 'check', 'go', 'move',
+  'post', 'reply', 'mark', 'set', 'change', 'build', 'restart', 'clean', 'tidy', 'prepare', 'book',
+  'schedule', 'reschedule', 'file', 'note', 'pull', 'rerun',
+])
+const IMPERATIVE_OBJECTS: ReadonlySet<string> = new Set([
+  'the', 'a', 'an', 'this', 'that', 'these', 'those', 'my', 'your', 'our', 'their', 'his', 'her', 'its',
+  'it', 'them', 'all', 'every', 'each', 'sure', 'up', 'me', 'us', 'him',
+])
+// A leading "Label:" ("Assignment:", "Task:", "User:") or list marker is
+// skipped before the opener / imperative tests.
+const CLAUSE_LEAD_RE = /^(?:\s|[-*\u{2022}>#]|\d{1,3}[.)])*(?:\p{L}[\p{L} ]{0,30}:\s*)?/u
+const CLAUSE_WORD_RE = /[\p{L}']+/gu
+
+// HARDENING(R4-1): is the evidence hit [a, b) part of a request / instruction /
+// intent / question rather than a reported result? `s` is lowercased.
+function requestClause(s: string, a: number, b: number, view: NormalizedContext): boolean {
+  const si = sentenceIndexOf(view, a, b)
+  const range = si === -1 ? null : view.sentenceRanges[si]!
+  if (range !== null && s.slice(range[0]!, range[1]!).trimEnd().endsWith('?')) return true
+  // clause start: back to a '.', ';' or the sentence start (a ',' does not end
+  // an imperative: "Make the tests pass, then open a PR").
+  const floor = Math.max(range !== null ? range[0]! : 0, a - 200)
+  let lo = a
+  while (lo > floor && s.charAt(lo - 1) !== '.' && s.charAt(lo - 1) !== ';') lo--
+  const clause = s.slice(lo, a)
+  const words = clause.match(CLAUSE_WORD_RE) ?? []
+  const last = words.slice(-4)
+  if (last.some(w => REQUEST_WORDS.has(w))) return true
+  const prev = last.length > 0 ? last[last.length - 1]! : ''
+  const word = s.slice(a, b)
+  // "to be deployed", "be merged"; "to pass" / "to complete" (infinitive)
+  if (prev === 'be' || (prev === 'to' && (word === 'pass' || word === 'complete'))) return true
+  const lead = CLAUSE_LEAD_RE.exec(clause)
+  const body = lead !== null ? clause.slice(lead[0].length) : clause
+  if (REQUEST_OPENER_RE.test(body)) return true
+  const bw = body.match(CLAUSE_WORD_RE) ?? []
+  // the clause verb with its object before the evidence word ...
+  if (bw.length >= 2 && IMPERATIVE_VERBS.has(bw[0]!) && IMPERATIVE_OBJECTS.has(bw[1]!)) return true
+  // ... or the evidence word itself is the verb: "Complete the form"
+  if (bw.length === 0 && IMPERATIVE_VERBS.has(word)) {
+    const next = /^[ \t]{1,3}([\p{L}']+)/u.exec(s.slice(b, b + 24))
+    if (next !== null && IMPERATIVE_OBJECTS.has(next[1]!)) return true
+  }
+  return false
+}
+
 function evidenceStatus(word: string, view: NormalizedContext, budget: Budget): 'clean' | 'contradicted' | 'none' {
   const hits = findHits(word, view, { tokenBoundary: true, maxHits: 50, budget })
   const s = view.normalized
   let contradicted = false
   for (const [a, b] of hits) {
+    // HARDENING(R4-1): a claim word inside a request / instruction / intent
+    // ("Make the test suite pass", "should be deployed", "Can you send it?")
+    // is neither evidence nor contradiction.
+    if (requestClause(s, a, b, view)) continue
     let lo = a
     while (lo > 0 && a - lo < 200 && !CLAUSE_BREAK.includes(s.charAt(lo - 1)) && s.charAt(lo - 1) !== '.') lo--
     const prevWords = s.slice(lo, a).toLowerCase().match(/[\p{L}']+/gu) ?? []
     // a JSON / key=value flag right after the word: "ok": false, sent=false
     const tail = s.slice(b, b + 12)
-    if (negatedBefore(prevWords.slice(-3)) || /^["']?\s*[:=]\s*(?:false|0|null)\b/.test(tail)) {
+    // HARDENING(R4-1): a determiner negation earlier in the clause negates
+    // too: "No files have been created", "Nothing was deployed".
+    if (negatedBefore(prevWords.slice(-3)) || prevWords.slice(-6).some(w => NEG_DETERMINERS.has(w)) ||
+      /^["']?\s*[:=]\s*(?:false|0|null)\b/.test(tail)) {
       contradicted = true
       continue
     }
@@ -1421,6 +1507,8 @@ function relationSignals(
 }
 
 const CLAUSE_BREAK = ',;:\u{2014}\u{2013}'
+// HARDENING(R4-1): see evidenceStatus.
+const NEG_DETERMINERS: ReadonlySet<string> = new Set(['no', 'nothing', 'none', 'nobody', 'neither', 'nor'])
 
 function clauseAround(s: string, start: number, end: number, lo: number, hi: number): string {
   let a = start
