@@ -99,3 +99,24 @@ describe('R4-2 numbers in CSV / table cells', () => {
     mustPass(run('The range is 1,000-2,000.', 'range: 1,000-2,000'), 'grouped range')
   })
 })
+
+describe('R4-3 a generic source noun is not a citation', () => {
+  it('KB article / the docs / the README / the changelog / the logs (B09)', () => {
+    const ctx = 'Go to Account > Addresses and click Edit. Orders already shipped cannot be changed.'
+    for (const o of ['Answering from the KB article.', 'Per the docs, restart it.', 'According to the README, run npm install.',
+      'Per the changelog, nothing changed.', 'Answering from the runbook.', 'Per the ticket, it is urgent.', 'From the PR, it is ready.',
+      'According to the logs, it restarted.']) {
+      const r = run(o, ctx)
+      assert.ok(!r.entities.some(e => e.type === 'citation'), `${o}: ${show(r)}`)
+      mustPass(r, o)
+    }
+  })
+  it('titled citations are kept', () => {
+    const titled = run('Per KB article "Refund policy", refunds take 5 days.', 'Refunds take 5 days.')
+    assert.ok(titled.entities.some(e => e.text === '"Refund policy"' && !e.found), show(titled))
+    mustFlag(run('Per KB-1042, restart it.', 'restart it'), 'KB-1042')
+    mustFlag(run('According to the Q3 report, revenue grew.', 'revenue grew'), 'the Q3 report')
+    mustFlag(run('According to the ticket 8830, it shipped.', 'it shipped'), 'the ticket 8830')
+    mustPass(run('According to the Q3 report, revenue grew.', 'The Q3 report: revenue grew.'), 'the Q3 report found')
+  })
+})

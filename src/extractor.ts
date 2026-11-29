@@ -377,7 +377,7 @@ function scanCitations(s: string): RawEntity[] {
       }
       while (endIdx > t && /\s/.test(s.charAt(endIdx - 1))) endIdx--
 
-      if (endIdx > t) {
+      if (endIdx > t && !genericSource(s.slice(t, endIdx))) {
         out.push({
           text: s.slice(t, endIdx),
           type: 'citation',
@@ -389,6 +389,43 @@ function scanCitations(s: string): RawEntity[] {
     }
   }
   return out
+}
+
+// HARDENING(R4-3): "from the KB article", "per the docs", "according to the
+// logs": a generic source noun with no title or identifier names no specific
+// source, so it is not a citation entity. Kept: a title or id after it
+// ("KB article \"Refund policy\"", "the ticket 8830") or a qualifier before
+// it ("the Q3 report", "the MDN docs").
+const GENERIC_SOURCE: ReadonlySet<string> = new Set([
+  'kb', 'knowledge', 'base', 'knowledgebase', 'article', 'articles', 'doc', 'docs', 'documentation',
+  'readme', 'changelog', 'runbook', 'playbook', 'ticket', 'tickets', 'pr', 'prs', 'pull', 'request',
+  'log', 'logs', 'wiki', 'faq', 'faqs', 'manual', 'guide', 'handbook', 'notes', 'report', 'document',
+  'spec', 'specs', 'thread', 'issue', 'page', 'website', 'site', 'output', 'results', 'result',
+  'search', 'tool', 'email', 'message', 'conversation', 'transcript', 'policy', 'help', 'center',
+  'centre', 'file', 'files', 'data', 'table', 'dashboard', 'api', 'response', 'error', 'trace',
+  'stack', 'commit', 'diff', 'release', 'repo', 'repository', 'code', 'codebase', 'source', 'user',
+  'customer', 'system', 'context', 'above', 'below', 'previous', 'latest', 'current', 'relevant',
+  'same', 'attached', 'linked', 'official', 'internal', 'original', 'support',
+])
+const SOURCE_LEAD: ReadonlySet<string> = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', 'our', 'your', 'my', 'its', 'their'])
+
+function genericSource(text: string): boolean {
+  const toks = text.split(/\s+/).filter(t => t !== '')
+  let i = 0
+  while (i < toks.length && SOURCE_LEAD.has(toks[i]!.toLowerCase())) i++
+  let n = 0
+  while (i < toks.length) {
+    const w = toks[i]!.replace(/[.'\u2019]+$/u, '').toLowerCase()
+    if (!GENERIC_SOURCE.has(w)) break
+    n++
+    i++
+  }
+  if (n === 0) return false
+  if (i === toks.length) return true
+  // what follows is a title / id ("8830", "\"Refund policy\"", "KB-1042",
+  // "Refunds") or plain prose ("for details", "I see")
+  const next = toks[i]!
+  return !/\p{Nd}/u.test(next) && !/^["'\u2018\u201C(\[]/u.test(next) && (next === 'I' || !/^\p{Lu}/u.test(next))
 }
 
 function isCitationStop(s: string, idx: number): boolean {
