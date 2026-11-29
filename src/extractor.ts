@@ -508,6 +508,7 @@ function scanCodes(s: string, candidates: RawEntity[]): void {
     if (digits < 2 || letters < 1) continue
     if (/^\d+[A-Za-z]+$/.test(t)) continue // number with glued unit: 500mg, 4th, 10x
     if (/^(?:FY\d{2,4}|Q[1-4])$/.test(t)) continue // fiscal forms are dates
+    if (multiplierAt(s, m.index + 1, t.length - 1)) continue // HARDENING(R4-5): "x12" is 12 times
     candidates.push({ text: t, type: 'identifier', start: m.index, end: m.index + t.length })
   }
   // HARDENING(R-H3): "ORD-5000", "INV-1001", "INC-2291": one id, compared as
@@ -717,7 +718,9 @@ export function scanNumberTokens(s: string, forIndex: boolean): NumberToken[] {
     const start0 = m.index
     // a digit run glued to a preceding letter/underscore is part of a word or
     // code ("abc123", "v2") — scanCodes handles those.
-    if (isWordAt(s, start0 - 1)) {
+    // HARDENING(R4-5): ... except a multiplier "x4" ("OOMKilled x4" is "4
+    // times"; "4x" and "\u{00D7}4" already read as 4).
+    if (isWordAt(s, start0 - 1) && !multiplierAt(s, start0, m[0].length)) {
       // also skip its dotted tail so "v2.3.1" does not yield a stray "3.1"
       let e = start0 + m[0].length
       while (s.charAt(e) === '.' && isDigit(s, e + 1)) {
@@ -1192,6 +1195,18 @@ export function scanNumberWords(s: string): NumberWordToken[] {
 }
 
 const NOT_UNITS: ReadonlySet<string> = new Set(['today', 'tomorrow', 'yesterday', 'am', 'pm', 'total', 'per', 'out', 'times', 'more', 'less'])
+
+// HARDENING(R4-5): "x4" / "X12" standing alone (not "0x4F", "x86", "x64",
+// "abc4", "x4.2", "x4b") is the multiplier 4 / 12.
+function multiplierAt(s: string, start: number, len: number): boolean {
+  const c = s.charAt(start - 1)
+  if ((c !== 'x' && c !== 'X') || isWordAt(s, start - 2) || len > 4) return false
+  for (let k = start; k < start + len; k++) if (!isDigit(s, k)) return false
+  const digits = s.slice(start, start + len)
+  if (digits === '86' || digits === '64' || digits === '32') return false
+  const e = start + len
+  return !isWordAt(s, e) && !(s.charAt(e) === '.' && isDigit(s, e + 1))
+}
 
 function isDigit(s: string, i: number): boolean {
   const cc = s.charCodeAt(i)

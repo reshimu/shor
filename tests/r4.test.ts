@@ -149,3 +149,18 @@ describe('R4-4 built-in code the agent writes is advisory', () => {
     mustFlag(run('The docs say "use Math.round".', 'Math.floor'), 'inside a quotation')
   })
 })
+
+describe('R4-5 multiplier forms', () => {
+  it('x4 / 4x / \u00D74 equal "4 times" (HB4)', () => {
+    for (const c of ['OOMKilled x4 in the last hour', 'OOMKilled 4x in the last hour', 'OOMKilled \u00D74 in the last hour', 'OOMKilled X4']) {
+      mustPass(run('It was OOMKilled 4 times; restarting it.', c), c)
+    }
+    mustPass(run('It restarted x12.', 'restarted 12 times'), 'output x12')
+    mustFlag(run('It was OOMKilled 5 times.', 'OOMKilled x4'), 'wrong count')
+  })
+  it('hex, architectures and codes are not multipliers', () => {
+    mustFlag(run('It restarted 4 times.', 'restarted x4b'), 'x4b')
+    mustFlag(run('It was 86 times.', 'build for x86'), 'x86')
+    mustFlag(run('Read register 4.', 'register 0x4'), '0x4')
+  })
+})
