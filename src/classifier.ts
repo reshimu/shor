@@ -20,6 +20,9 @@ import {
   splitSentencesOriginal,
   isUncasedStop,
   isUncasedNonName,
+  scanPhones,
+  scanIds,
+  ID_SHAPE_RE,
 } from './extractor.js'
 import type { CanonUrl } from './extractor.js'
 import {
@@ -56,6 +59,10 @@ interface Segment {
   wordIdx?: Map<string, Hit[]>
   dateIdx?: Map<string, Array<{ y: number | null; order: 'mdy' | 'dmy' | undefined; hit: Hit }>>
   urlIdx?: Map<string, Array<{ c: CanonUrl; hit: Hit }>>
+  /** HARDENING(R3-5/R3-12): national digits (and the last 7 of a 10-digit number) → phones */
+  phoneIdx?: Map<string, Array<{ cc: string; hit: Hit }>>
+  /** HARDENING(R3-10/R3-12): id text → hits, and id numeric tail → hits */
+  idIdx?: { byText: Map<string, Hit[]>; byTail: Map<string, Hit[]> }
   lenient?: NormalizedContext
   /** HARDENING(R-H2): case-preserving view for the URL text fallback. */
   cased?: NormalizedContext
@@ -625,6 +632,62 @@ function numMatch(r: RawEntity, e: NumEntry): boolean {
   return true
 }
 
+// HARDENING(R3-5/R3-12): phone numbers compared by digits through an index
+// (999 phones against 220k near-miss phones took 1.1 s as text searches).
+function phoneIndex(seg: ReadySegment): Map<string, Array<{ cc: string; hit: Hit }>> {
+  if (seg.phoneIdx === undefined) {
+    const idx = new Map<string, Array<{ cc: string; hit: Hit }>>()
+    const add = (k: string, cc: string, hit: Hit): void => {
+      const l = idx.get(k)
+      if (l === undefined) idx.set(k, [{ cc, hit }])
+      else if (l.length < 1000) l.push({ cc, hit })
+    }
+    for (const p of scanPhones(seg.ctx.normalized)) {
+      const hit: Hit = [p.start, p.end]
+      // "555-0100" is still grounded by "(212) 555-0100"
+      if (p.national.length === 7) add('7:' + p.national, p.cc, hit)
+      else add(p.national, p.cc, hit)
+      if (p.national.length === 10) add('7:' + p.national.slice(3), p.cc, hit)
+    }
+    seg.phoneIdx = idx
+  }
+  return seg.phoneIdx
+}
+
+function lookupPhone(r: RawEntity, seg: ReadySegment): Hit[] | null {
+  const nat = r.phone!
+  const cc = r.phoneCc ?? ''
+  const list = phoneIndex(seg).get(nat.length === 7 ? '7:' + nat : nat) ?? []
+  const hits = list.filter(e => cc === '' || e.cc === '' || e.cc === cc).map(e => e.hit)
+  // a context that writes the number as bare digits ("phone: 2125550100")
+  if (hits.length === 0 && nat.length >= 10) {
+    for (const e of numberIndex(seg).get(nat) ?? []) {
+      if (e.cur === '' && !e.pct && e.mu === '' && e.range === '') hits.push(e.hit)
+    }
+  }
+  return hits.length > 0 ? hits : null
+}
+
+// HARDENING(R3-10/R3-12): "ORD-5000"-shaped ids through an index, plus their
+// numeric tails for a bare number named by an id noun.
+function idIndex(seg: ReadySegment): { byText: Map<string, Hit[]>; byTail: Map<string, Hit[]> } {
+  if (seg.idIdx === undefined) {
+    const byText = new Map<string, Hit[]>()
+    const byTail = new Map<string, Hit[]>()
+    const add = (m: Map<string, Hit[]>, k: string, hit: Hit): void => {
+      const l = m.get(k)
+      if (l === undefined) m.set(k, [hit])
+      else if (l.length < 1000) l.push(hit)
+    }
+    for (const t of scanIds(seg.ctx.normalized)) {
+      add(byText, t.text, [t.start, t.end])
+      add(byTail, t.digits, [t.end - t.digits.length, t.end])
+    }
+    seg.idIdx = { byText, byTail }
+  }
+  return seg.idIdx
+}
+
 // HARDENING(F21): spelled-out numbers in the context. Built only on demand
 // (a digit lookup missed, or the output itself used words).
 function numberWordIndex(seg: ReadySegment): Map<string, Hit[]> {
@@ -816,6 +879,11 @@ function lookupEntity(r: RawEntity, seg: ReadySegment, env: LookupEnv): LookupRe
   const { strict, budget } = env
   switch (r.type) {
     case 'number': {
+      // HARDENING(R3-5): a phone number is compared by its digits only.
+      if (r.phone !== undefined) {
+        const hits = lookupPhone(r, seg)
+        return hits !== null ? { hits, form: (r.phoneCc ? `+${r.phoneCc} ` : '') + r.phone, matchedBy: 'value' } : null
+      }
       // HARDENING(F09): compare numeric VALUES, canonicalised on both sides.
       if (r.key !== null && r.key !== undefined) {
         const entries = (numberIndex(seg).get(r.key) ?? []).filter(e => numMatch(r, e))
@@ -837,6 +905,11 @@ function lookupEntity(r: RawEntity, seg: ReadySegment, env: LookupEnv): LookupRe
         if (!r.percent && r.mu === undefined && r.range === undefined) {
           const whits = numberWordIndex(seg).get(r.key)
           if (whits !== undefined) return { hits: whits, form: r.key, matchedBy: 'value' }
+        }
+        // HARDENING(R3-10): "Order 5000" / "Ticket #2291" vs "ORD-5000" / "INC-2291"
+        if (r.idTail === true && r.range === undefined) {
+          const thits = idIndex(seg).byTail.get(r.key)
+          if (thits !== undefined) return { hits: thits, form: r.key, matchedBy: 'value' }
         }
       }
       // HARDENING(R-H3): the text fallback no longer accepts a match that is
@@ -880,6 +953,13 @@ function lookupEntity(r: RawEntity, seg: ReadySegment, env: LookupEnv): LookupRe
       return null
     }
     case 'identifier': {
+      // HARDENING(R3-12): an "ORD-5000"-shaped id is decided by the id index
+      // (same token boundaries as the text search, without its O(context) scan).
+      if (ID_SHAPE_RE.test(r.text)) {
+        const form = normalizeText(r.text, strict)
+        const hits = idIndex(seg).byText.get(form)
+        return hits !== undefined ? { hits, form, matchedBy: 'exact' } : null
+      }
       const forms = [normalizeText(r.text, strict)]
       // Also try a stripped-args form so `db.query()` matches `db.query(sql)` in context
       const stripped = r.text.replace(/\([^)]*\)/g, '')

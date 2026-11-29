@@ -184,6 +184,12 @@ export interface RawEntity {
   mu?: string
   /** HARDENING(R-M2): number: one end of a range, keyed "lo..hi". */
   range?: string
+  /** HARDENING(R3-5): number: a phone number's national digits. */
+  phone?: string
+  /** HARDENING(R3-5): number: a phone number's country code ('' when absent). */
+  phoneCc?: string
+  /** HARDENING(R3-10): number: named by an id noun ("Order 5000", "#2291"). */
+  idTail?: true
   /** HARDENING(R3-4): number: preceded by a bound word (up to / at least ...). */
   bound?: 'lo' | 'hi'
   /** HARDENING(R-H3): number (context index only): the year of an ISO date. */

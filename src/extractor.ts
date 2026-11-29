@@ -681,7 +681,10 @@ export function scanNumberTokens(s: string, forIndex: boolean): NumberToken[] {
       if (!forIndex && lastPhone !== pi) {
         lastPhone = pi
         // an exact-text entity (key null, like a version or an IP)
-        out.push({ text: s.slice(ph[0], ph[1]), type: 'number', start: ph[0], end: ph[1], key: null, percent: false, unit: false })
+        // HARDENING(R3-5): ... compared by its canonical digits
+        const text = s.slice(ph[0], ph[1])
+        const pc = phoneCanon(text)
+        out.push({ text, type: 'number', start: ph[0], end: ph[1], key: null, percent: false, unit: false, phone: pc.national, phoneCc: pc.cc })
       }
       continue
     }
@@ -827,6 +830,7 @@ export function scanNumberTokens(s: string, forIndex: boolean): NumberToken[] {
       const before = s.slice(Math.max(0, start - 48), start)
       if (BOUND_HI_RE.test(before)) tok.bound = 'hi'
       else if (BOUND_LO_RE.test(before)) tok.bound = 'lo'
+      if (!forIndex && frac === '' && !decorated && !neg && ID_NOUN_RE.test(before)) tok.idTail = true
     }
     out.push(tok)
   }
@@ -873,6 +877,39 @@ const BOUND_LO_RE = /(?:\bat[ \t]{1,3}least|\bno[ \t]{1,3}(?:fewer|less)[ \t]{1,
 // HARDENING(R-H3): bounded, non-nested patterns (linear).
 const PHONE_RE = /(?<![\w+-])(?:\+\d{1,3}[ .-]?)?(?:\(\d{3}\) ?|\d{3}[ .-])\d{3}[ .-]\d{4}(?![\w-])|(?<![\w-])\d{3}-\d{4}(?![\w-])/g
 const ISO_DATE_RE = /(?<![\w-])\d{4}-\d{2}-\d{2}(?![\w-])/g
+
+// HARDENING(R3-5): a phone number as digits: the national part and the
+// country code ('' when not written). "(212) 555-0100", "212.555.0100" and
+// "+1-212-555-0100" all have the national part 2125550100.
+export function phoneCanon(text: string): { national: string; cc: string } {
+  const m = /^\+(\d{1,3})[ .-]?/.exec(text)
+  const cc = m ? m[1]! : ''
+  const national = (m ? text.slice(m[0].length) : text).replace(/\D/g, '')
+  return { national, cc }
+}
+
+export interface PhoneSpan { start: number; end: number; national: string; cc: string }
+
+// HARDENING(R3-5/R3-12): phone numbers in a context view, for the phone index.
+export function scanPhones(s: string): PhoneSpan[] {
+  return spansOf(s, PHONE_RE).map(([a, b]) => ({ start: a, end: b, ...phoneCanon(s.slice(a, b)) }))
+}
+
+// HARDENING(R3-10/R3-12): "ORD-5000"-shaped ids in a context view, with the
+// boundaries the token-aligned text search applies, for the id index.
+const ID_SCAN_RE = /(?<![\p{L}\p{N}_])\p{L}[\p{L}\p{N}]{0,15}-(\d{1,24})(?![\p{L}\p{N}_]|[.,]\d)/gu
+export const ID_SHAPE_RE = /^\p{L}[\p{L}\p{N}]{0,15}-\d{1,24}$/u
+
+export function scanIds(s: string): Array<{ start: number; end: number; text: string; digits: string }> {
+  const out: Array<{ start: number; end: number; text: string; digits: string }> = []
+  if (!/\d/.test(s)) return out
+  for (const m of s.matchAll(ID_SCAN_RE)) out.push({ start: m.index, end: m.index + m[0].length, text: m[0], digits: m[1]! })
+  return out
+}
+
+// HARDENING(R3-10): "Order 5000", "Ticket #2291": a bare number named by an
+// id noun (or written after "#") may match the numeric tail of an id.
+const ID_NOUN_RE = /(?:\b(?:order|ticket|case|invoice|issue|pr|incident|request|ref|po)(?:[ \t]{1,3}(?:no\.?|number|id))?[ \t]{1,3}#?|#)$/i
 
 function spansOf(s: string, re: RegExp): Array<[number, number]> {
   const out: Array<[number, number]> = []
