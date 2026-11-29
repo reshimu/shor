@@ -1,0 +1,242 @@
+[
+ {
+  "label": "range up to",
+  "output": "Shipping takes up to 5 business days.",
+  "context": "Standard shipping: 3-5 business days."
+ },
+ {
+  "label": "range between",
+  "output": "Refunds post in between 5 and 10 business days.",
+  "context": "Refunds post in 5-10 business days."
+ },
+ {
+  "label": "range lower",
+  "output": "You must be at least 18 to apply.",
+  "context": "Eligibility: applicants aged 18-65."
+ },
+ {
+  "label": "range hours",
+  "output": "We are open 9-5 on weekdays.",
+  "context": "Hours: Mon-Fri 9am-5pm"
+ },
+ {
+  "label": "range max",
+  "output": "The maximum group size is 12.",
+  "context": "Group size: 4-12 people"
+ },
+ {
+  "label": "range dash words",
+  "output": "It takes about 2 to 3 weeks.",
+  "context": "Lead time: 2-3 weeks"
+ },
+ {
+  "label": "phone paren",
+  "output": "You can reach support at (212) 555-0100.",
+  "context": "support_phone: 212-555-0100"
+ },
+ {
+  "label": "phone intl",
+  "output": "Call +1 212 555 0100 for help.",
+  "context": "phone: +1-212-555-0100"
+ },
+ {
+  "label": "phone dots",
+  "output": "Call 212.555.0100.",
+  "context": "phone: (212) 555-0100"
+ },
+ {
+  "label": "id spoken",
+  "output": "Order 5000 has shipped.",
+  "context": "order: ORD-5000 status: shipped"
+ },
+ {
+  "label": "id hash",
+  "output": "Ticket #2291 is resolved.",
+  "context": "Incident INC-2291 resolved."
+ },
+ {
+  "label": "ctx yearless date",
+  "output": "Your plan renews on April 1, 2026.",
+  "context": "plan: Pro\nnext_renewal: April 1\nyear: 2026"
+ },
+ {
+  "label": "ctx yearless date2",
+  "output": "The invoice is due January 15, 2027.",
+  "context": "Invoice #88 for FY2027. Due: Jan 15"
+ },
+ {
+  "label": "C$ CAD",
+  "output": "The total is C$4,200.",
+  "context": "Total: CAD 4,200"
+ },
+ {
+  "label": "A$ AUD",
+  "output": "The total is A$99.",
+  "context": "Total: AUD 99.00"
+ },
+ {
+  "label": "HK$",
+  "output": "It costs HK$250.",
+  "context": "Price: HKD 250"
+ },
+ {
+  "label": "said name",
+  "output": "The refund is approved, Sarah said.",
+  "context": "Sarah: refund approved."
+ },
+ {
+  "label": "name single pass",
+  "output": "I spoke with Patel about the delay.",
+  "context": "Call log: spoke with Patel about the delay."
+ },
+ {
+  "label": "person single cue",
+  "output": "This was approved by Klein.",
+  "context": "Refund approved by Sarah Klein (finance)."
+ },
+ {
+  "label": "product mid",
+  "output": "I updated the GitHub Actions workflow.",
+  "context": "Edited .github/workflows/ci.yml"
+ },
+ {
+  "label": "python mid",
+  "output": "In Python you would use a list comprehension here.",
+  "context": "user asks about loops"
+ },
+ {
+  "label": "excel mid",
+  "output": "Open the file in Excel and filter the rows.",
+  "context": "The report is report.xlsx"
+ },
+ {
+  "label": "tech start",
+  "output": "Docker is installed and running.",
+  "context": "docker version 24.0.7; daemon running"
+ },
+ {
+  "label": "unit json",
+  "output": "The request took 38 seconds.",
+  "context": "{\"elapsed_s\": 38}"
+ },
+ {
+  "label": "unit mg same",
+  "output": "Take 500 mg twice daily.",
+  "context": "Dosage: 500mg BID"
+ },
+ {
+  "label": "unit hours",
+  "output": "The meeting lasts 2 hours.",
+  "context": "Duration: 2h"
+ },
+ {
+  "label": "unit min",
+  "output": "The video is 12 minutes long.",
+  "context": "duration: 12 min"
+ },
+ {
+  "label": "unit km",
+  "output": "The route is 42 km.",
+  "context": "Route length: 42 kilometers"
+ },
+ {
+  "label": "unit kg",
+  "output": "The package weighs 3 kg.",
+  "context": "weight: 3 kilograms"
+ },
+ {
+  "label": "unit ms vs ms",
+  "output": "p99 latency is 214 ms.",
+  "context": "metric=latency_p99 value=214ms"
+ },
+ {
+  "label": "percent words",
+  "output": "Churn was 3.1 percent in October.",
+  "context": "October churn: 3.1%"
+ },
+ {
+  "label": "url http->https",
+  "output": "The docs are at http://example.com/docs.",
+  "context": "Docs: https://example.com/docs"
+ },
+ {
+  "label": "url case",
+  "output": "Download it from https://example.com/Downloads/Setup.exe",
+  "context": "download_url: https://example.com/downloads/setup.exe"
+ },
+ {
+  "label": "url github case",
+  "output": "See https://github.com/Reshimu/Shor for details.",
+  "context": "repo: https://github.com/reshimu/shor"
+ },
+ {
+  "label": "url parent",
+  "output": "Manage your account at https://example.com/account.",
+  "context": "Close link: https://example.com/account/123/close"
+ },
+ {
+  "label": "hebrew honorific",
+  "output": "\u05d4\u05e9\u05d9\u05e2\u05d5\u05e8 \u05e9\u05dc \u05d4\u05e8\u05d1 \u05db\u05d4\u05df \u05d9\u05ea\u05e7\u05d9\u05d9\u05dd \u05d1\u05d9\u05d5\u05dd \u05e9\u05e0\u05d9.",
+  "context": "\u05e9\u05d9\u05e2\u05d5\u05e8: \u05d4\u05e8\u05d1 \u05db\u05d4\u05df, \u05d9\u05d5\u05dd \u05e9\u05e0\u05d9"
+ },
+ {
+  "label": "hebrew rav two",
+  "output": "\u05d4\u05e8\u05d1 \u05de\u05e9\u05d4 \u05db\u05d4\u05df \u05d9\u05de\u05e1\u05d5\u05e8 \u05d0\u05ea \u05d4\u05e9\u05d9\u05e2\u05d5\u05e8.",
+  "context": "\u05de\u05d5\u05e1\u05e8 \u05d4\u05e9\u05d9\u05e2\u05d5\u05e8: \u05d4\u05e8\u05d1 \u05de\u05e9\u05d4 \u05db\u05d4\u05df"
+ },
+ {
+  "label": "done json ok",
+  "output": "Done \u2014 the record is saved.",
+  "context": "{\"status\": \"ok\", \"saved\": true}"
+ },
+ {
+  "label": "done 201",
+  "output": "Created the user.",
+  "context": "HTTP 201 Created {\"id\": 7}"
+ },
+ {
+  "label": "sent not-negated",
+  "output": "Email sent.",
+  "context": "send_email: status=sent, errors: none"
+ },
+ {
+  "label": "sent with nothing failed",
+  "output": "The email was sent.",
+  "context": "Result: sent. Nothing failed."
+ },
+ {
+  "label": "sent no errors",
+  "output": "I sent the invoice.",
+  "context": "invoice INV-77 sent; no errors"
+ },
+ {
+  "label": "zip state",
+  "output": "Ship to Boise, ID 83702.",
+  "context": "Address: 1 Main St, Boise, ID 83702"
+ },
+ {
+  "label": "iso year",
+  "output": "The lease started in 2024.",
+  "context": "lease_start: 2024-06-01"
+ },
+ {
+  "label": "negative",
+  "output": "Your balance is -$42.",
+  "context": "balance: -42.00 USD"
+ },
+ {
+  "label": "score",
+  "output": "They won 3-1.",
+  "context": "final score 3 - 1"
+ },
+ {
+  "label": "version",
+  "output": "Upgrade to version 2.4.1.",
+  "context": "latest: v2.4.1"
+ },
+ {
+  "label": "keycap",
+  "output": "Step 1\ufe0f\u20e3 is done.",
+  "context": "step 1 done"
+ }
+]
