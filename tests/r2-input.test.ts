@@ -42,8 +42,12 @@ describe('R-L4 options and input are read as own properties, once, without throw
   it('prototype-polluted options and segment fields are ignored', () => {
     const proto = Object.prototype as Record<string, unknown>
     try {
+      // HARDENING(R3-8): an inherited `trusted` that is not exactly true makes
+      // the segment untrusted (+ invalid_input): pollution can only flag more.
       proto.trusted = false
-      assert.equal(c({ output: 'Refund $5,000.', context: '', contextSegments: [{ text: 'Refund $5,000.' }] }).level, 'GROUNDED')
+      const pr = c({ output: 'Refund $5,000.', context: '', contextSegments: [{ text: 'Refund $5,000.' }] })
+      assert.equal(pr.flagForReview, true)
+      assert.ok(pr.hallucinationSignals.some(s => s.kind === 'invalid_input'))
       delete proto.trusted
       proto.flagIndeterminate = 'never'
       proto.claimFlag = 'advisory'

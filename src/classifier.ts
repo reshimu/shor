@@ -156,6 +156,29 @@ function own(o: unknown, k: string): unknown {
   return Object.prototype.hasOwnProperty.call(o, k) ? (o as Record<string, unknown>)[k] : undefined
 }
 
+// HARDENING(R3-8): read a documented property once, own or inherited, so a
+// class instance with getters (`get output()`) or `Object.create(defaults)`
+// options work. A value found only on Object.prototype / Array.prototype /
+// Function.prototype is ignored (prototype pollution must not set options or
+// supply text). The prototype walk is bounded (a Proxy can fake endless
+// prototypes); a throwing trap or getter propagates to classify's fail-closed
+// catch.
+const BUILTIN_PROTOS: ReadonlySet<unknown> = new Set([Object.prototype, Array.prototype, Function.prototype])
+
+function readProp(o: unknown, k: string): unknown {
+  if (o === null || (typeof o !== 'object' && typeof o !== 'function')) return undefined
+  if (Object.prototype.hasOwnProperty.call(o, k)) return (o as Record<string, unknown>)[k]
+  if (!(k in (o as object))) return undefined
+  let p: unknown = Object.getPrototypeOf(o)
+  for (let hops = 0; p !== null && hops < 64; hops++) {
+    if (Object.prototype.hasOwnProperty.call(p, k)) {
+      return BUILTIN_PROTOS.has(p) ? undefined : (o as Record<string, unknown>)[k]
+    }
+    p = Object.getPrototypeOf(p)
+  }
+  return undefined
+}
+
 function ownStrings(v: unknown, max: number): string[] | undefined {
   if (typeof v === 'string') return [v]
   if (!Array.isArray(v)) return undefined
@@ -177,28 +200,30 @@ function snapshotInput(input: ClassifyInput): InputSnapshot | ClassifyResult {
   if (input === null || typeof input !== 'object') {
     return failClosed('invalid_input', 'Invalid input: expected { output, context }.')
   }
-  const output: unknown = own(input, 'output')
+  // HARDENING(R3-8): input fields and documented option names are read once
+  // each through readProp (own or class / Object.create inherited).
+  const output: unknown = readProp(input, 'output')
   if (typeof output !== 'string') {
     return failClosed('invalid_input', 'Invalid input: output must be a string.')
   }
-  const rawOpts = own(input, 'options')
+  const rawOpts = readProp(input, 'options')
   // null prototype: an inherited (polluted) key can never be read back
   const opts: Record<string, unknown> = Object.create(null) as Record<string, unknown>
   if (rawOpts !== null && typeof rawOpts === 'object') {
     for (const k of OPTION_KEYS) {
-      const v = own(rawOpts, k)
+      const v = readProp(rawOpts, k)
       if (v !== undefined) opts[k] = v
     }
-    const et = own(rawOpts, 'entityTypes')
+    const et = readProp(rawOpts, 'entityTypes')
     if (et !== undefined && et !== null) opts.entityTypes = ownStrings(et, 64) ?? []
-    const sw = own(rawOpts, 'stopwords')
+    const sw = readProp(rawOpts, 'stopwords')
     if (Array.isArray(sw)) opts.stopwords = ownStrings(sw, 100_000)
-    const xs = own(rawOpts, 'extraStopwords')
+    const xs = readProp(rawOpts, 'extraStopwords')
     if (Array.isArray(xs)) opts.extraStopwords = ownStrings(xs, 100_000)
   }
   const o = opts as ClassifyOptions
   const maxSegments = positive(o.maxSegments, DEFAULT_MAX_SEGMENTS)
-  const read = readSegments(own(input, 'context'), own(input, 'contextSegments'), maxSegments)
+  const read = readSegments(readProp(input, 'context'), readProp(input, 'contextSegments'), maxSegments)
   if (read === 'too_many') {
     return failClosed('input_too_large', `contextSegments has more than maxSegments=${maxSegments} entries; not classified.`)
   }
@@ -509,14 +534,21 @@ function readSegments(
         continue
       }
       if (s === null || typeof s !== 'object') return null
-      const text = own(s, 'text')
+      const text = readProp(s, 'text')
       if (typeof text !== 'string') return null
-      const t = own(s, 'trusted')
-      const trusted = t === undefined || t === true
-      if (!trusted && t !== false && warnings.length < 20) {
-        warnings.push({ kind: 'invalid_input', text: `contextSegments[${i}].trusted is not a boolean; segment treated as untrusted.` })
+      // HARDENING(R3-8): an INHERITED `trusted` (class getter, prototype
+      // property, polluted Object.prototype) was ignored and the segment
+      // trusted. Any `trusted` reachable with `in` is now read once; unless it
+      // is exactly `true` the segment is untrusted — an own `false` silently,
+      // anything else (inherited, non-boolean) with an invalid_input signal.
+      const isOwn = Object.prototype.hasOwnProperty.call(s, 'trusted')
+      const has = isOwn || 'trusted' in s
+      const t = has ? (s as Record<string, unknown>).trusted : undefined
+      const trusted = !has || t === true || (isOwn && t === undefined)
+      if (!trusted && !(isOwn && t === false) && warnings.length < 20) {
+        warnings.push({ kind: 'invalid_input', text: `contextSegments[${i}].trusted is ${isOwn ? 'not a boolean' : 'inherited and not true'}; segment treated as untrusted.` })
       }
-      const source = own(s, 'source')
+      const source = readProp(s, 'source')
       out.push({ text, trusted, source: typeof source === 'string' ? source : undefined, index: i })
     }
   }
