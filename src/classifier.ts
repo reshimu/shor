@@ -607,7 +607,14 @@ function isWordChar(s: string, i: number): boolean {
 }
 
 function numMatch(r: RawEntity, e: NumEntry): boolean {
-  if ((r.range ?? '') !== e.range) return false // a range end matches only the same range
+  if ((r.range ?? '') !== e.range) {
+    // a range end matches only the same range ...
+    // HARDENING(R3-4): ... or a lone number with a bound word on that side
+    // ("up to 5" = the 5 of "3-5"; "at least 18" = the 18 of "18-65").
+    if (r.range !== undefined || r.bound === undefined || e.range === '') return false
+    const ends = e.range.split('..')
+    if (ends[r.bound === 'lo' ? 0 : 1] !== r.key) return false
+  }
   if (r.percent === true) return e.pct
   if (e.pct) return false // a bare number is not a percentage
   const rc = r.cur ?? ''
@@ -838,8 +845,11 @@ function lookupEntity(r: RawEntity, seg: ReadySegment, env: LookupEnv): LookupRe
       const form = normalizeText(r.text, strict)
       const hay = seg.ctx.normalized
       const negOut = form.charAt(0) === '-'
+      // HARDENING(R3-4): ... nor the head of a range ("4" in "4-12"), unless
+      // the output itself wrote that range.
       const hits = (textSearch(form, seg, strict, budget) ?? []).filter(([a, b]) =>
-        (negOut || hay.charAt(a - 1) !== '-') && (r.percent === true || hay.charAt(b) !== '%'))
+        (negOut || hay.charAt(a - 1) !== '-') && (r.percent === true || hay.charAt(b) !== '%') &&
+        (r.range !== undefined || !RANGE_HEAD_RE.test(hay.slice(b, b + 8))))
       return hits.length > 0 ? { hits, form, matchedBy: 'exact' } : null
     }
     case 'date': {
@@ -1035,7 +1045,8 @@ function hasUncheckedSpecifics(
   }
   return false
 }
-const CLAIM_AFTER = /[ \t]{1,3}(?:(?:then|also|later|already|just|has|had|personally|finally)[ \t]{1,3})?(?:approved|signed|confirmed|said|says|wrote|replied|agreed|authori[sz]ed|rejected|denied|reviewed|processed|issued|verified|reported|told|asked|requested|decided|accepted|sent|called|emailed|forwarded)[ \t]{1,3}\p{L}/uy
+const RANGE_HEAD_RE = /^(?:\s{0,2}[-\u{2013}\u{2014}]\s{0,2}|\s{1,3}to\s{1,3})\d/iu
+const CLAIM_AFTER =/[ \t]{1,3}(?:(?:then|also|later|already|just|has|had|personally|finally)[ \t]{1,3})?(?:approved|signed|confirmed|said|says|wrote|replied|agreed|authori[sz]ed|rejected|denied|reviewed|processed|issued|verified|reported|told|asked|requested|decided|accepted|sent|called|emailed|forwarded)[ \t]{1,3}\p{L}/uy
 const UNCASED_PREFIX = 'והבלמשכ'
 
 // HARDENING(R3-1): does a name in the context end at normalized offset `end`?

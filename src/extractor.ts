@@ -669,7 +669,8 @@ export function scanNumberTokens(s: string, forIndex: boolean): NumberToken[] {
     }
     // HARDENING(R-H3): digits glued to "LETTERS-" are an id ("ORD-5000",
     // "INV-1001"), not the number 5000 — scanCodes emits the whole id.
-    if (s.charAt(start0 - 1) === '-' && isLetterAt(s, start0 - 2)) {
+    // HARDENING(R3-4): ... except a clock range "9am-5pm".
+    if (s.charAt(start0 - 1) === '-' && isLetterAt(s, start0 - 2) && !AMPM_DASH_RE.test(s.slice(Math.max(0, start0 - 6), start0))) {
       headRe.lastIndex = start0 + m[0].length
       continue
     }
@@ -820,6 +821,13 @@ export function scanNumberTokens(s: string, forIndex: boolean): NumberToken[] {
     if (cur !== '') tok.cur = cur
     if (mu !== '') tok.mu = mu
     if (drop) tok.drop = true
+    // HARDENING(R3-4): "up to 5", "at least 18", "the maximum group size is
+    // 12": a lone number carrying a bound word may match that end of a range.
+    if (!exact && !percent) {
+      const before = s.slice(Math.max(0, start - 48), start)
+      if (BOUND_HI_RE.test(before)) tok.bound = 'hi'
+      else if (BOUND_LO_RE.test(before)) tok.bound = 'lo'
+    }
     out.push(tok)
   }
   markRanges(s, out)
@@ -842,7 +850,9 @@ function markRanges(s: string, toks: NumberToken[]): void {
       between = ' - '
       bKey = bKey.slice(1)
     }
-    if (!RANGE_SEP_RE.test(between)) continue
+    // HARDENING(R3-4): "between 5 and 10" is the range 5-10.
+    if (!RANGE_SEP_RE.test(between) &&
+      !(AND_SEP_RE.test(between) && BETWEEN_RE.test(s.slice(Math.max(0, a.start - 12), a.start)))) continue
     const range = `${a.key}..${bKey}`
     a.range = range
     b.range = range
@@ -852,6 +862,13 @@ function markRanges(s: string, toks: NumberToken[]): void {
 }
 
 const RANGE_SEP_RE = /^(?:\s{0,2}[-\u{2013}\u{2014}]\s{0,2}|\s{1,3}to\s{1,3})$/iu
+const AND_SEP_RE = /^\s{1,3}and\s{1,3}$/i
+const BETWEEN_RE = /\bbetween\s{1,3}$/i
+const AMPM_DASH_RE = /\d[ \t]?[ap]m-$/i
+// HARDENING(R3-4): bound words right before a number (or, for maximum /
+// minimum, a short noun phrase and "is" / "of" / ":" in between).
+const BOUND_HI_RE = /(?:\bup[ \t]{1,3}to|\bat[ \t]{1,3}most|\bno[ \t]{1,3}more[ \t]{1,3}than|\bnot[ \t]{1,3}more[ \t]{1,3}than|\bmax(?:imum)?\.?(?:[ \t]{1,3}of)?|\bmax(?:imum)?(?:[ \t]{1,3}\p{L}{1,20}){1,3}(?:[ \t]{1,3}(?:is|of|was|are)|[ \t]{0,3}[:=]))[ \t]{1,3}$/iu
+const BOUND_LO_RE = /(?:\bat[ \t]{1,3}least|\bno[ \t]{1,3}(?:fewer|less)[ \t]{1,3}than|\bnot[ \t]{1,3}(?:fewer|less)[ \t]{1,3}than|\bmin(?:imum)?\.?(?:[ \t]{1,3}of)?|\bmin(?:imum)?(?:[ \t]{1,3}\p{L}{1,20}){1,3}(?:[ \t]{1,3}(?:is|of|was|are)|[ \t]{0,3}[:=]))[ \t]{1,3}$/iu
 
 // HARDENING(R-H3): bounded, non-nested patterns (linear).
 const PHONE_RE = /(?<![\w+-])(?:\+\d{1,3}[ .-]?)?(?:\(\d{3}\) ?|\d{3}[ .-])\d{3}[ .-]\d{4}(?![\w-])|(?<![\w-])\d{3}-\d{4}(?![\w-])/g
@@ -897,6 +914,8 @@ const MEASURE_UNITS: ReadonlyMap<string, string> = new Map([
   ['day', 'd'], ['days', 'd'], ['week', 'wk'], ['weeks', 'wk'], ['month', 'mo'], ['months', 'mo'],
   ['year', 'yr'], ['years', 'yr'], ['bp', 'bps'], ['bps', 'bps'],
   ['kb', 'kb'], ['mb', 'mb'], ['gb', 'gb'], ['tb', 'tb'], ['kwh', 'kwh'],
+  // HARDENING(R3-4): clock suffixes, so "9am-5pm" is a range and 3am is not 3pm
+  ['am', 'am'], ['pm', 'pm'],
 ])
 // written glued only: "5in" is inches, "5 in the box" is not
 const GLUED_ONLY: ReadonlySet<string> = new Set(['in'])

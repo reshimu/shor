@@ -184,6 +184,8 @@ export interface RawEntity {
   mu?: string
   /** HARDENING(R-M2): number: one end of a range, keyed "lo..hi". */
   range?: string
+  /** HARDENING(R3-4): number: preceded by a bound word (up to / at least ...). */
+  bound?: 'lo' | 'hi'
   /** HARDENING(R-H3): number (context index only): the year of an ISO date. */
   iso?: true
   /** internal: scanner-only marker (dropped unless part of a range). */
