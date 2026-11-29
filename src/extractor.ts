@@ -718,7 +718,11 @@ export function scanNumberTokens(s: string, forIndex: boolean): NumberToken[] {
     // a malformed "1,2345" / "2019,2020" is never glued together. (A greedy
     // `[\d,]*` here re-scanned comma runs from every group: quadratic.)
     let raw = m[0]
-    if (raw.length <= 3) {
+    // HARDENING(R4-2): a date followed by a comma is a cell boundary, not a
+    // thousands group: "2026-09-28,412" / "9/28/26,412" (CSV rows) read the
+    // day as "28,412" and swallowed the cell value 412.
+    const dateTail = inIso || (s.charAt(start0 - 1) === '/' && isDigit(s, start0 - 2))
+    if (raw.length <= 3 && !dateTail) {
       let e = start0 + raw.length
       while (s.charAt(e) === ',' && isDigit(s, e + 1) && isDigit(s, e + 2) && isDigit(s, e + 3) && !isDigit(s, e + 4)) e += 4
       raw = s.slice(start0, e)
@@ -883,6 +887,14 @@ export function scanNumberTokens(s: string, forIndex: boolean): NumberToken[] {
     out.push(tok)
   }
   markRanges(s, out)
+  // HARDENING(R4-2): a year-month table cell ("| 2026-01 | 61.20 |") also
+  // indexes its year, like an ISO date ("Average order value, 2026").
+  if (forIndex) {
+    for (const [a, b] of spansOf(s, YEAR_MONTH_RE)) {
+      const y = s.slice(a, a + 4)
+      out.push({ text: y, type: 'number', start: a, end: b, key: canonKey(false, y, '', 0), percent: false, unit: false, iso: true })
+    }
+  }
   return out.some(t => t.drop === true) ? out.filter(t => t.drop !== true || t.range !== undefined) : out
 }
 
@@ -925,6 +937,8 @@ const BOUND_LO_RE = /(?:\bat[ \t]{1,3}least|\bno[ \t]{1,3}(?:fewer|less)[ \t]{1,
 // HARDENING(R-H3): bounded, non-nested patterns (linear).
 const PHONE_RE = /(?<![\w+-])(?:\+\d{1,3}[ .-]?)?(?:\(\d{3}\) ?|\d{3}[ .-])\d{3}[ .-]\d{4}(?![\w-])|(?<![\w-])\d{3}-\d{4}(?![\w-])/g
 const ISO_DATE_RE = /(?<![\w-])\d{4}-\d{2}-\d{2}(?![\w-])/g
+// HARDENING(R4-2): a year-month cell, 1900-01 .. 2099-12.
+const YEAR_MONTH_RE = /(?<![\w-])(?:19|20)\d{2}-(?:0[1-9]|1[0-2])(?![\w-])/g
 
 // HARDENING(R3-5): a phone number as digits: the national part and the
 // country code ('' when not written). "(212) 555-0100", "212.555.0100" and

@@ -74,3 +74,28 @@ describe('R4-1 a request does not evidence a completion claim', () => {
     }
   })
 })
+
+describe('R4-2 numbers in CSV / table cells', () => {
+  it('a date followed by a comma is a cell boundary (B12)', () => {
+    const r = run('Signups went from 412 in the week of 2026-09-28 to 455 in the week of 2026-11-16.',
+      'wk,count\n2026-09-28,412\n2026-10-05,398\n...\n2026-11-16,455')
+    mustPass(r, 'iso date,value')
+    assert.equal(r.level, 'GROUNDED', show(r))
+    mustPass(run('The count was 412.', '9/28/26,412'), 'slash date,value')
+    mustFlag(run('The count was 28,412.', '2026-09-28,412'), 'day + cell is not a number')
+  })
+  it('pipe, tab and semicolon cells; a year-month cell indexes its year (HB3)', () => {
+    mustPass(run('The count was 412.', '| 2026-09-28 | 412 |'), 'pipe')
+    mustPass(run('The count was 412.', '2026-09-28\t412'), 'tab')
+    mustPass(run('The counts were 412 and 398.', 'a;412;398'), 'semicolon')
+    mustPass(run('The 2026 average order value rose from $61.20 in January to $66.10 in October.',
+      'm | aov\n2026-01 | 61.20\n2026-02 | 58.75\n...\n2026-10 | 66.10'), 'year-month')
+    mustFlag(run('It cost $2,026.', '2026-01 | 61'), 'a year-month year is a bare year only')
+  })
+  it('thousands groups are not split (round-1 guard)', () => {
+    mustFlag(run('It was 47.', 'Total: 1,470'), '47 vs 1,470')
+    mustFlag(run('It was 470.', 'a,1,470'), '470 vs 1,470')
+    mustPass(run('It was 1,470.', 'a,1,470'), '1,470')
+    mustPass(run('The range is 1,000-2,000.', 'range: 1,000-2,000'), 'grouped range')
+  })
+})
