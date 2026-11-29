@@ -1022,11 +1022,20 @@ function hasUncheckedSpecifics(
     // sentence-initial capitals are ordinary
     let j = m.index - 1
     while (j >= 0 && /[\s"'“‘(*_#>\-–—•·[]/u.test(output.charAt(j))) j--
-    if (j < 0 || /[.!?:\n…]/u.test(output.charAt(j))) continue
+    if (j < 0 || /[.!?:\n…]/u.test(output.charAt(j))) {
+      // HARDENING(R3-9): ... unless a claim verb with an object follows
+      // ("Henderson approved the refund…", "Martinez then signed off…"): a
+      // long output whose invented names all open sentences was INDETERMINATE
+      // and unflagged. A terse status line ("Refund approved.") is not one.
+      CLAIM_AFTER.lastIndex = m.index + m[0].length
+      if (CLAIM_AFTER.test(output)) return true
+      continue
+    }
     return true
   }
   return false
 }
+const CLAIM_AFTER = /[ \t]{1,3}(?:(?:then|also|later|already|just|has|had|personally|finally)[ \t]{1,3})?(?:approved|signed|confirmed|said|says|wrote|replied|agreed|authori[sz]ed|rejected|denied|reviewed|processed|issued|verified|reported|told|asked|requested|decided|accepted|sent|called|emailed|forwarded)[ \t]{1,3}\p{L}/uy
 const UNCASED_PREFIX = 'והבלמשכ'
 
 // HARDENING(R3-1): does a name in the context end at normalized offset `end`?
