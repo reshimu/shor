@@ -85,7 +85,9 @@ export function extract(
 }
 
 const NON_ASCII = /[^\x00-\x7F]/
-const OBF_DIGIT_RE = /\p{Nd}[\p{M}\p{Cf}]+(?=\p{Nd})/gu
+// HARDENING(R3-13): enclosing marks (\p{Me}: keycap U+20E3, circle U+20DD)
+// are visible and are not obfuscation.
+const OBF_DIGIT_RE = /\p{Nd}[\p{Mn}\p{Mc}\p{Cf}]+(?=\p{Nd})/gu
 const OBF_LETTER_RE = /\p{L}\p{Cf}+(?=\p{L})/gu
 const SPACE_RE = /\s/
 

@@ -168,6 +168,9 @@ export function isDroppedChar(c: string): boolean {
   return DROP_RE.test(c)
 }
 
+const KEYCAP_RE_G = /(?<=[0-9#*])\u{20E3}/gu
+export const KEYCAP = '\u{20E3}'
+
 const MARK_RE = /\p{M}/u
 const MARK_RE_G = /\p{M}/gu
 const ND_RE = /\p{Nd}/u
@@ -226,6 +229,9 @@ export function foldOutput(s: string, cap = Infinity): string | null {
   let t: string | null = nfkcCapped(s.replace(GROUP_SPACE_RE, ''), cap)
   if (t === null) return null
   t = t.replace(DROP_RE_G, '')
+    // HARDENING(R3-13): a keycap ("1<U+FE0F><U+20E3>") renders as the visible
+    // digit; the enclosing keycap mark is removed so "1⃣2⃣" reads as 12.
+    .replace(KEYCAP_RE_G, '')
     .replace(/[\u{2028}\u{2029}]/gu, '\n')
     .replace(/\u{2212}/gu, '-')
     .replace(/[^\S\n\r\t\f\v ]/g, ' ')

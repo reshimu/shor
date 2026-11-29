@@ -8,6 +8,7 @@ import {
   isMark,
   foldCodePoint,
   FoldLimitError,
+  KEYCAP,
 } from './utils.js'
 
 export interface LookupConstraints {
@@ -97,6 +98,8 @@ export function buildNormalizedContext(
       !isAsciiDigitCode(context.charCodeAt(start + 4))) {
       continue
     }
+    // HARDENING(R3-13): a keycap mark after 0-9 / # / * is dropped (as in the output fold)
+    if (ch === KEYCAP && chars.length > 0 && /[0-9#*]/.test(chars[chars.length - 1]!)) continue
     if (isMark(ch)) {
       if (!strict) continue // lenient: accent-insensitive
       // strict: compose with the previously emitted base character if possible
