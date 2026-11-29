@@ -1039,6 +1039,39 @@ export const UNCASED_STOPWORDS: ReadonlySet<string> = new Set([
   'إذا', 'اذا', 'لكن', 'أي', 'نحن', 'أنا', 'انا', 'أنت', 'كما',
 ])
 
+// HARDENING(R3-1): closed lists of Hebrew / Arabic verbs that commonly follow
+// a name after an honorific ("הרב כהן ימסור", "الشيخ أحمد قال"), plus the
+// honorific suffixes written after a name (שליט"א, ז"ל). Such a word is never
+// part of the name. A one-letter conjunction prefix (ו / و / ف) is seen through.
+const UNCASED_VERBS: ReadonlySet<string> = new Set([
+  // Hebrew: say / give / teach / write / confirm / announce / arrive / take place ...
+  'אמר', 'אמרה', 'אומר', 'אומרת', 'יאמר', 'תאמר', 'מסר', 'מסרה', 'מוסר', 'מוסרת', 'ימסור', 'ימסר',
+  'יימסר', 'תמסור', 'לימד', 'לימדה', 'מלמד', 'מלמדת', 'ילמד', 'ילמדו', 'תלמד', 'כתב', 'כתבה', 'כותב',
+  'כותבת', 'יכתוב', 'אישר', 'אישרה', 'מאשר', 'מאשרת', 'יאשר', 'תאשר', 'הודיע', 'הודיעה', 'מודיע',
+  'יודיע', 'ענה', 'ענתה', 'עונה', 'יענה', 'השיב', 'השיבה', 'ישיב', 'ביקש', 'ביקשה', 'מבקש', 'יבקש',
+  'הסביר', 'הסבירה', 'מסביר', 'יסביר', 'הגיע', 'הגיעה', 'יגיע', 'תגיע', 'דיבר', 'דיברה', 'מדבר',
+  'ידבר', 'ידברו', 'תדבר', 'חתם', 'חתמה', 'יחתום', 'שלח', 'שלחה', 'ישלח', 'פסק', 'פוסק', 'יפסוק',
+  'קבע', 'קבעה', 'החליט', 'החליטה', 'יחליט', 'הציג', 'הציגה', 'יציג', 'השתתף', 'ישתתף', 'פתח',
+  'יפתח', 'סיים', 'יסיים', 'הנחה', 'ינחה', 'נאם', 'ינאם', 'דרש', 'ידרוש', 'יתקיים', 'תתקיים',
+  'התקיים', 'התקיימה', 'מתקיים', 'יחול', 'נפטר', 'נפטרה', 'נולד', 'נולדה', 'סירב', 'סירבה', 'דחה',
+  'טען', 'טענה', 'הוסיף', 'הוסיפה', 'ציין', 'ציינה', 'הדגיש', 'הדגישה', 'הורה', 'הורתה', 'שאל', 'שאלה',
+  // Hebrew honorific suffixes
+  'שליט"א', 'שליטא', 'זצ"ל', 'זצוק"ל', 'ז"ל', 'ע"ה', 'הי"ד', 'נ"י', 'שיחי\'', 'שיחי', 'זי"ע',
+  // Arabic
+  'قال', 'قالت', 'يقول', 'تقول', 'سيقول', 'أكد', 'أكدت', 'يؤكد', 'أعلن', 'أعلنت', 'يعلن', 'كتب', 'كتبت',
+  'يكتب', 'وافق', 'وافقت', 'يوافق', 'أشار', 'أشارت', 'أوضح', 'أوضحت', 'صرح', 'صرحت', 'تحدث', 'تحدثت',
+  'يتحدث', 'سيتحدث', 'ألقى', 'ألقت', 'يلقي', 'سيلقي', 'حضر', 'حضرت', 'سيحضر', 'ذكر', 'ذكرت', 'أضاف',
+  'أضافت', 'رفض', 'رفضت', 'طلب', 'طلبت', 'وقع', 'وقعت', 'قدم', 'قدمت', 'سيقدم', 'أجاب', 'أجابت',
+  'سأل', 'سألت', 'أعلم', 'أبلغ', 'أبلغت', 'توفي', 'توفيت', 'ولد', 'ولدت', 'افتتح', 'سيفتتح', 'اختتم',
+])
+
+export function isUncasedNonName(w0: string): boolean {
+  const w = w0.replace(/[״]/g, '"').replace(/[׳’]/g, "'")
+  if (UNCASED_VERBS.has(w) || isUncasedStop(w)) return true
+  const c = w.charAt(0)
+  return w.length > 3 && (c === 'ו' || c === 'و' || c === 'ف') && UNCASED_VERBS.has(w.slice(1))
+}
+
 // stopword test that also sees through a one-letter Hebrew/Arabic prefix ("וגם")
 export function isUncasedStop(w: string): boolean {
   if (UNCASED_STOPWORDS.has(w)) return true
@@ -1194,26 +1227,25 @@ function scanProperNouns(s: string, stopwords: ReadonlySet<string>, functionWord
     if (HONORIFICS.has(t.text.replace(/[״]/g, '"').replace(/[׳’]/g, "'"))) {
       let j = i
       while (j + 1 < toks.length && j - i < 2 && toks[j + 1]!.kind === 'uncased' &&
-        isNameGap(s, toks[j]!.end, toks[j + 1]!.start) && !isUncasedStop(toks[j + 1]!.text)) j++
-      // HARDENING(R-L1): "הרב כהן יתקיים" — the second word is often the verb.
-      // Two words are taken only with name-like evidence for the second: the
-      // pair recurs in the output, or the second word ends the clause.
-      if (j === i + 2) {
-        const pair = s.slice(toks[i + 1]!.start, toks[j]!.end)
-        const ends = /^\s*(?:[.,;:!?)\]"״\u{2013}\u{2014}]|$)/u.test(s.slice(toks[j]!.end, toks[j]!.end + 3))
-        if (!ends && s.indexOf(pair, toks[j]!.end) === -1 && s.lastIndexOf(pair, toks[i + 1]!.start - 1) === -1) j = i + 1
-      }
+        isNameGap(s, toks[j]!.end, toks[j + 1]!.start) && !isUncasedNonName(toks[j + 1]!.text)) j++
+      // HARDENING(R3-1): round 2 cut "הרב משה לוי ימסור" to the first word
+      // whenever the pair neither recurred nor ended the clause, and grounded
+      // the bare first name ("משה") against "הרב משה כהן": a wrong surname
+      // passed. The second word is now dropped only when it is on a closed
+      // verb list ("הרב כהן יתקיים", "الشيخ أحمد قال"). A one-word name is
+      // marked `nameEnd`: the context name must end there too.
       if (j > i) {
         const start = toks[i + 1]!.start
         const end = toks[j]!.end
         const e: RawEntity = { text: s.slice(start, end), type: 'proper_noun', start, end }
-        if (j === i + 2) e.honorific = t.text
+        if (j === i + 1) e.nameEnd = true
         out.push(e)
         i = j
         continue
       }
     }
-    if ([...t.text].length < 3 || isUncasedStop(t.text) || HONORIFICS.has(t.text)) continue
+    // HARDENING(R3-1): a closed-list verb repeated twice is not a name either
+    if ([...t.text].length < 3 || isUncasedNonName(t.text) || HONORIFICS.has(t.text)) continue
     const list = seen.get(t.text) ?? []
     list.push(t)
     seen.set(t.text, list)

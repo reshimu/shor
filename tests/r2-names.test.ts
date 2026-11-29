@@ -52,7 +52,7 @@ describe('R-L1 Hebrew honorific + verb', () => {
     const r = run('השיעור של הרב כהן יתקיים ביום שני בשעה 20:00.', 'לוח שיעורים: הרב כהן – יום שני 20:00, בית הכנסת המרכזי.')
     assert.equal(r.level, 'GROUNDED', r.explanation)
   })
-  it('a two-word form falls back to honorific + first word; a wrong name still fails', () => {
+  it('a closed-list verb is not part of the name; a wrong name still fails (R3-1)', () => {
     const r = run('הרב כהן אישר. הרב כהן אישר.', 'הרב כהן – יום שני')
     assert.ok(r.entities.every(e => e.found), JSON.stringify(r.entities))
     const f = run('השיעור של הרב לוי יתקיים ביום שני.', 'לוח שיעורים: הרב כהן – יום שני 20:00')

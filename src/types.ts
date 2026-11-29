@@ -188,8 +188,11 @@ export interface RawEntity {
   iso?: true
   /** internal: scanner-only marker (dropped unless part of a range). */
   drop?: true
-  /** HARDENING(R-L1): proper_noun after an honorific: the honorific itself. */
-  honorific?: string
+  /**
+   * HARDENING(R3-1): proper_noun: a one-word name after a Hebrew/Arabic
+   * honorific; the context name must end where it ends.
+   */
+  nameEnd?: true
 }
 
 /** HARDENING(R-M3): how an ambiguous numeric date such as 4/3/2026 is read. */

@@ -19,6 +19,7 @@ import {
   canonUrl,
   splitSentencesOriginal,
   isUncasedStop,
+  isUncasedNonName,
 } from './extractor.js'
 import type { CanonUrl } from './extractor.js'
 import {
@@ -957,19 +958,22 @@ function lookupEntity(r: RawEntity, seg: ReadySegment, env: LookupEnv): LookupRe
           forms.push(normalizeText(r.text.slice(sp + 1), strict))
         }
       }
-      // HARDENING(R-L1): "הרב כהן יתקיים" — also try the honorific with the
-      // first word only; not found only when neither form is.
-      if (r.honorific !== undefined) {
-        const sp = r.text.search(/\s/)
-        if (sp > 0) forms.push(normalizeText(`${r.honorific} ${r.text.slice(0, sp)}`, strict))
-      }
+      // HARDENING(R3-1): the round-2 fallback "honorific + first word" for a
+      // two-word name is gone — it grounded "הרב משה לוי" by "הרב משה כהן".
       // Hebrew / Arabic: the output may carry a one-letter prefix the context lacks
       if (isUncasedText(r.text)) {
         const t = forms[0]!
         if ([...t].length >= 4 && UNCASED_PREFIX.includes(t.charAt(0))) forms.push(t.slice(1))
       }
       for (const form of forms) {
-        const hits = textSearch(form, seg, strict, budget, { pluralTolerant: true, prefixTolerant: true })
+        let hits = textSearch(form, seg, strict, budget, { pluralTolerant: true, prefixTolerant: true })
+        // HARDENING(R3-1): a one-word name after an honorific grounds only
+        // where the context name ends too (clause end, or a non-name word
+        // follows): "הרב משה" is not "הרב משה כהן".
+        if (hits && r.nameEnd === true) {
+          hits = hits.filter(h => uncasedNameEndsAt(seg.ctx, h[1]))
+          if (hits.length === 0) hits = null
+        }
         if (hits) return { hits, form, matchedBy: 'exact' }
       }
       return null
@@ -1024,6 +1028,25 @@ function hasUncheckedSpecifics(
   return false
 }
 const UNCASED_PREFIX = 'והבלמשכ'
+
+// HARDENING(R3-1): does a name in the context end at normalized offset `end`?
+// Yes at a clause end (punctuation, a line break in the original, end of
+// text), before a non-Hebrew/Arabic token, or before a stopword / closed-list
+// verb / honorific suffix.
+const UNCASED_TOKEN_AT = /[\p{L}\p{M}'"\u{05F3}\u{05F4}]{1,40}/uy
+
+function uncasedNameEndsAt(ctx: NormalizedContext, end: number): boolean {
+  const s = ctx.normalized
+  if (end >= s.length) return true
+  if (s.charAt(end) !== ' ') return true // punctuation directly after the name
+  const o1 = ctx.offsetMap[end - 1]
+  const o2 = ctx.offsetMap[end + 1]
+  if (o1 !== undefined && o2 !== undefined && /[\n\r]/.test(ctx.original.slice(o1, o2))) return true
+  if (!isUncasedText(s.charAt(end + 1))) return true
+  UNCASED_TOKEN_AT.lastIndex = end + 1
+  const m = UNCASED_TOKEN_AT.exec(s)
+  return m === null || isUncasedNonName(m[0].replace(/['"]+$/, ''))
+}
 
 function isUncasedText(t: string): boolean {
   const cc = t.charCodeAt(0)
