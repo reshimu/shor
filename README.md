@@ -174,7 +174,7 @@ Throughput translates directly. At p99 = 34 ms, a single thread evaluates ~30 tr
 - a completion claim's only evidence in trusted context is negated or contradicted (`contradicted_claim`, round 3 — at every level, whatever `claimFlag` says); or
 - the input could not be classified (`invalid_input`, `input_too_large`, `entity_cap_exceeded`, `config_error` — always `INDETERMINATE`); or
 - `level` is `INDETERMINATE` and, under the default `flagIndeterminate: 'auto'`, the output carries entities that were looked up and not found, is in a script SHOR cannot check (`unverifiable_script`, `low_lexical_overlap`, `polarity_mismatch`), or is at least `indeterminateFlagLength` (280) characters **and** contains digits or mid-sentence capitalised words that no entity covered; or
-- `strictSignals: true` and an advisory signal fired (`polarity_mismatch`, `unsupported_assertion`, `unit_unverified`, `year_unverified`); or
+- `strictSignals: true` and an advisory signal fired (`polarity_mismatch`, `unsupported_assertion`, `unit_unverified`, `year_unverified`, `identifier_unverified`); or
 - `claimFlag: 'flag'` and the output makes an unsupported completion claim (round 3: at every level, not only `INDETERMINATE`).
 
 It is `false` otherwise. By default an unsupported completion claim ("Done.", "Email sent.") is **reported** in `assertionSignals` but does not flag (owner decision, `claimFlag: 'advisory'`). In 0.1.1, `INDETERMINATE` was never flagged; `flagIndeterminate: 'never'` restores that.
@@ -412,6 +412,7 @@ type SignalKind =
   | 'entity_cap_exceeded' | 'config_error'
   | 'obfuscated_entity'               // round 2
   | 'year_unverified' | 'contradicted_claim' // round 3
+  | 'identifier_unverified'           // round 4
 
 type EntityType =
   | 'proper_noun'
@@ -910,9 +911,18 @@ trusted context); `cooccurrenceScore: number | null`; per entity `matchedBy?: 'v
 Signal kinds: `ungrounded_entity`, `untrusted_source_only`, `unsupported_assertion`, `polarity_mismatch`,
 `unit_unverified`, `low_lexical_overlap`, `unverifiable_script`, `invalid_input`, `input_too_large`,
 `entity_cap_exceeded`, `config_error`, `obfuscated_entity` (round 2), `year_unverified`, `contradicted_claim`
-(round 3). `polarity_mismatch`, `unsupported_assertion`, `unit_unverified` and `year_unverified` are advisory: they
-never change `level`, and they change `flagForReview` only with `strictSignals: true` (or, for
+(round 3), `identifier_unverified` (round 4). `polarity_mismatch`, `unsupported_assertion`, `unit_unverified`,
+`year_unverified` and `identifier_unverified` are advisory: they never change `level`, and they change `flagForReview` only with `strictSignals: true` (or, for
 `unsupported_assertion`, `claimFlag: 'flag'`). `contradicted_claim` always flags.
+
+*Round 4:* `identifier_unverified` marks code the agent is writing with a language / runtime built-in that the
+context does not mention: a member or call on a well-known global or handler parameter (`Math.ceil`, `res.ok`,
+`JSON.parse(body)`, `console.log(x)`, `fetch(url)`, `os.path`; also a single backticked token). The entity stays in
+`entities` with `found: false` but is left out of `score` and `level`. It is deliberately narrow: an invented method
+on an object the context documents (`db.fetchAll()` when only `db.query` exists), a bare tool or function name
+(`get_user`), and anything that looks like an external reference — a path with `/`, a URL, an e-mail, anything with a
+digit (`v4.17.21`, `ORD-5000`, commit hashes), a file name (`package.json`), or text inside a quotation or citation —
+still counts.
 
 **Still not caught** (unchanged design limits): relation swaps without a negation cue ("Acme owes us" vs "we owe
 Acme"), role/value swaps inside one sentence, lowercase names, acronyms, homoglyphs, non-English spelled-out

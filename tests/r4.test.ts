@@ -120,3 +120,32 @@ describe('R4-3 a generic source noun is not a citation', () => {
     mustPass(run('According to the Q3 report, revenue grew.', 'The Q3 report: revenue grew.'), 'the Q3 report found')
   })
 })
+
+describe('R4-4 built-in code the agent writes is advisory', () => {
+  it('Math.ceil / res.ok / backticked JSON.parse are identifier_unverified, not PARTIAL (B01, B04)', () => {
+    const b01 = run('pageCount uses Math.floor, so a partial last page is dropped. Switching to Math.ceil in src/pagination.ts.',
+      'export function pageCount(total: number, size: number) { return Math.floor(total / size) }\nFix the off-by-one in src/pagination.ts and run the tests.')
+    mustPass(b01, 'B01')
+    assert.equal(b01.level, 'GROUNDED', show(b01))
+    assert.ok(b01.hallucinationSignals.some(s => s.kind === 'identifier_unverified' && s.text === 'Math.ceil'), show(b01))
+    assert.ok(b01.entities.some(e => e.text === 'Math.ceil' && !e.found), 'entity kept with found:false')
+    const b04 = run('MDN confirms fetch() only rejects on network failure, so I added an res.ok check.',
+      "The Promise returned from fetch() won't reject on HTTP errors even if the response is an HTTP 404 or 500.")
+    mustPass(b04, 'B04')
+    assert.ok(has(b04, 'identifier_unverified'), show(b04))
+    const only = run('I parse it with `JSON.parse` now.', 'The body is a string.')
+    assert.equal(only.level, 'INDETERMINATE', show(only))
+    mustPass(only, 'backticked only')
+    mustFlag(run('Switching to Math.ceil.', 'x', { strictSignals: true }), 'strictSignals flags it')
+  })
+  it('invented APIs and external references still count', () => {
+    const inv = run("I'll call db.fetchAll() to load every row.", 'db.query(sql) - run a query\ndb.count(table) - count rows')
+    assert.equal(inv.level, 'UNGROUNDED', show(inv))
+    mustFlag(run('Call get_user now.', 'Tools: get_user_admin_token(id).'), 'bare tool name')
+    mustFlag(run('I edited src/other.ts and Math.ceil.', 'Math.floor in src/pagination.ts'), 'path')
+    mustFlag(run('Order ORD-5001 has shipped.', 'Order ORD-5000 shipped.'), 'id with digits')
+    mustFlag(run('Install lodash v4.17.22 and use Math.ceil.', 'lodash v4.17.21'), 'version')
+    mustFlag(run('Edit package.json.', 'tsconfig.json'), 'file name')
+    mustFlag(run('The docs say "use Math.round".', 'Math.floor'), 'inside a quotation')
+  })
+})

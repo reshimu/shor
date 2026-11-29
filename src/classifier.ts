@@ -329,6 +329,10 @@ function classifySnapshot(snap: InputSnapshot): ClassifyResult {
 
   const signals: HallucinationSignal[] = [...snap.segWarnings]
   const entities: Entity[] = []
+  // HARDENING(R4-4): entities that are advisory only (code the agent is
+  // writing); they stay in `entities` with found:false but do not count.
+  const advisory = new Set<Entity>()
+  const protectedSpans = raw.filter(e => (e.type === 'quoted_string' && !e.text.startsWith('`')) || e.type === 'citation')
   const hitInfo: Array<{ seg: ReadySegment; hits: Hit[] } | null> = [] // per entity: { seg, hits } for the co-occurrence / polarity pass
   for (const r of deduped) {
     let res: LookupResult | null = null
@@ -364,7 +368,13 @@ function classifySnapshot(snap: InputSnapshot): ClassifyResult {
         ent.sourceRef = { index: u.seg.index, source: u.seg.source, trusted: false }
         signals.push({ kind: 'untrusted_source_only', text: r.text })
       }
-      if (signals.length < 200 && ent.sourceRef === undefined) signals.push({ kind: 'ungrounded_entity', text: r.text })
+      // HARDENING(R4-4): code the agent is describing or writing
+      // ("Switching to Math.ceil", "added an res.ok check") is not a claim
+      // about the context: `identifier_unverified`, advisory.
+      if (codeAdvisory(r, protectedSpans)) {
+        advisory.add(ent)
+        if (signals.length < 200) signals.push({ kind: 'identifier_unverified', text: r.text })
+      } else if (signals.length < 200 && ent.sourceRef === undefined) signals.push({ kind: 'ungrounded_entity', text: r.text })
     }
     entities.push(ent)
     hitInfo.push(res !== null ? { seg: where!, hits: res.hits } : null)
@@ -431,12 +441,13 @@ function classifySnapshot(snap: InputSnapshot): ClassifyResult {
 
   const cooccurrenceScore = relationSignals(output, deduped, entities, hitInfo, signals)
 
-  const nTotal = entities.length
+  // HARDENING(R4-4): advisory identifiers do not drive the level.
+  const nTotal = entities.length - advisory.size
   const nFound = entities.filter(e => e.found).length
   const strictSignals = opts.strictSignals === true
   const signalFlag = strictSignals && signals.some(s =>
     s.kind === 'polarity_mismatch' || s.kind === 'unsupported_assertion' || s.kind === 'unit_unverified' ||
-    s.kind === 'year_unverified')
+    s.kind === 'year_unverified' || s.kind === 'identifier_unverified')
   // HARDENING(R-F05): an unsupported completion claim flags only under
   // claimFlag 'flag' (or strictSignals, above).
   // HARDENING(I-04): ... now at every level, not only INDETERMINATE.
@@ -486,7 +497,7 @@ function classifySnapshot(snap: InputSnapshot): ClassifyResult {
     level,
     score,
     entities,
-    explanation: buildExplanation(entities, level),
+    explanation: buildExplanation(entities.filter(e => !advisory.has(e)), level),
     flagForReview: level === 'PARTIAL' || level === 'UNGROUNDED' || signalFlag || alwaysFlag || claimFlagged,
   }, signals, assertionSignals, cooccurrenceScore)
 }
@@ -537,6 +548,49 @@ function positive(x: unknown, dflt: number): number {
 // value ('false', 0, 'no', null) makes it untrusted and adds an
 // `invalid_input` signal. More than `maxSegments` entries fails closed before
 // any segment is read.
+// HARDENING(R4-4): an unfound identifier is advisory when it is the agent
+// describing code it writes with a language / runtime built-in ("Switching to
+// Math.ceil", "added an res.ok check", "JSON.parse(body)", "fetch(url)"): a
+// member or call on a well-known global (Math, JSON, console, Object, Promise,
+// process, os, sys, ...) or on a conventional handler parameter (res, req,
+// response, request, err, error, event). Narrow on purpose: an invented
+// method on an object the context documents ("db.fetchAll()" when only
+// db.query exists), a bare tool / function name ("get_user", "fake_function")
+// and anything that looks like an external reference the user relies on -- a
+// path ('/'), a URL, an e-mail, anything with a digit (versions, ids such as
+// ORD-5000, commit hashes), a file name (package.json), or text inside a
+// quotation or citation -- still count. A single backticked token is read the
+// same way.
+const BUILTIN_HEADS: ReadonlySet<string> = new Set([
+  // JavaScript / TypeScript / Node / browser globals
+  'Math', 'JSON', 'console', 'Object', 'Array', 'Number', 'String', 'Boolean', 'Promise', 'Date', 'RegExp',
+  'Reflect', 'Symbol', 'Intl', 'Map', 'Set', 'WeakMap', 'BigInt', 'Buffer', 'process', 'window', 'document',
+  'navigator', 'localStorage', 'sessionStorage', 'globalThis', 'URL', 'crypto', 'performance',
+  // Python standard modules
+  'os', 'sys', 're', 'math', 'json', 'time', 'datetime', 'itertools', 'functools', 'collections', 'pathlib',
+  'subprocess', 'logging', 'random', 'typing', 'asyncio',
+  // conventional request / response / error / event parameters
+  'res', 'req', 'response', 'request', 'err', 'error', 'event', 'evt',
+])
+const BUILTIN_CALLS: ReadonlySet<string> = new Set([
+  'fetch', 'setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'parseInt', 'parseFloat', 'isNaN',
+  'encodeURIComponent', 'decodeURIComponent', 'structuredClone', 'require', 'len', 'print', 'range', 'isinstance',
+])
+function codeAdvisory(r: RawEntity, protectedSpans: RawEntity[]): boolean {
+  let text = r.text
+  if (r.type === 'quoted_string') {
+    if (!text.startsWith('`') || !text.endsWith('`') || text.length < 3) return false
+    text = text.slice(1, -1)
+    if (/\s/.test(text)) return false
+  } else if (r.type !== 'identifier') return false
+  if (/[/\\@:]|\p{Nd}/u.test(text)) return false
+  const m =/^([A-Za-z_$][\w$]*)([.(])/.exec(text)
+  if (m === null) return false
+  const builtin = m[2] === '.' ? BUILTIN_HEADS.has(m[1]!) : BUILTIN_CALLS.has(m[1]!)
+  if (!builtin) return false
+  return !protectedSpans.some(q => q.start <= r.start && r.end <= q.end && q !== r)
+}
+
 function readSegments(
   context: unknown,
   cs: unknown,

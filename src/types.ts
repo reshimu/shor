@@ -120,6 +120,12 @@ export interface HallucinationSignal {
     | 'year_unverified'
     /** HARDENING(I-04): a completion claim whose evidence in trusted context is negated or contradicted; always flags. */
     | 'contradicted_claim'
+    /**
+     * HARDENING(R4-4): an identifier-shaped entity (dotted / camelCase /
+     * snake_case / call / backticked code) not in context: code the agent is
+     * writing. Advisory; the entity stays `found: false` but does not count.
+     */
+    | 'identifier_unverified'
   text: string
 }
 
