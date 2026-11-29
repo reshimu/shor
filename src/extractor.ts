@@ -732,13 +732,30 @@ export function scanNumberTokens(s: string, forIndex: boolean): NumberToken[] {
     let start = start0
     let neg = false
     let cur = ''
+    // HARDENING(R3-11): "C$4,200" is CAD, not USD: the letters glued before a
+    // "$" name the dollar (C/CA, A/AU, NZ, HK, S, MX, R, US).
+    const dollarPrefix = (): void => {
+      if (s.charAt(start) !== '$') return
+      for (const n of [2, 1]) {
+        const p = s.slice(start - n, start)
+        if (p.length !== n || !/^[A-Za-z]+$/.test(p) || isWordAt(s, start - n - 1)) continue
+        const code = DOLLAR_PREFIX[p.toUpperCase()]
+        if (code !== undefined) {
+          cur = code
+          start -= n
+          return
+        }
+      }
+    }
     const stepCurrency = (): void => {
       if (start > 0 && CURRENCY.includes(s.charAt(start - 1))) {
         cur = CURRENCY_CODE[s.charAt(start - 1)] ?? ''
         start--
+        dollarPrefix()
       } else if (start > 1 && s.charAt(start - 1) === ' ' && CURRENCY.includes(s.charAt(start - 2))) {
         cur = CURRENCY_CODE[s.charAt(start - 2)] ?? ''
         start -= 2
+        dollarPrefix()
       } else {
         // HARDENING(R-H3): ISO code before the amount: "USD 4,200", "EUR 1234.56"
         const code = codeBefore(s, start)
@@ -781,6 +798,14 @@ export function scanNumberTokens(s: string, forIndex: boolean): NumberToken[] {
         } else if (cur === '' && CURRENCY_CODE[w] !== undefined && w.length === 3) {
           cur = CURRENCY_CODE[w]!
           end += 1 + w.length
+        } else if (cur === '') {
+          // HARDENING(R3-7): spelled currency: "4,200 euros", "500 shekels",
+          // "80 pounds sterling", "4,200 Canadian dollars".
+          const cw = currencyWordAt(s, end + 1)
+          if (cw !== null) {
+            cur = cw.code
+            end = cw.end
+          }
         }
       }
       // HARDENING(R-M2): a measurement unit is part of the value ("5 mg" is
@@ -933,6 +958,40 @@ const CURRENCY_CODE: Readonly<Record<string, string>> = {
   '$': 'USD', '€': 'EUR', '£': 'GBP', '¥': 'JPY', '₪': 'ILS', '₽': 'RUB', '₹': 'INR',
   usd: 'USD', eur: 'EUR', gbp: 'GBP', jpy: 'JPY', ils: 'ILS', nis: 'ILS', rub: 'RUB',
   inr: 'INR', cad: 'CAD', aud: 'AUD', chf: 'CHF', cny: 'CNY',
+  // HARDENING(R3-11): the codes the dollar prefixes map to
+  nzd: 'NZD', hkd: 'HKD', sgd: 'SGD', mxn: 'MXN', brl: 'BRL',
+}
+
+// HARDENING(R3-11): dollar prefixes → their own currency code.
+const DOLLAR_PREFIX: Readonly<Record<string, string>> = {
+  C: 'CAD', CA: 'CAD', A: 'AUD', AU: 'AUD', NZ: 'NZD', HK: 'HKD', S: 'SGD', MX: 'MXN', R: 'BRL', US: 'USD',
+}
+
+// HARDENING(R3-7): currency words after an amount, mapped to the same codes as
+// the symbols. "pound(s)" alone is a weight; "pounds sterling" is GBP.
+const CURRENCY_WORDS: ReadonlyMap<string, string> = new Map([
+  ['dollar', 'USD'], ['dollars', 'USD'], ['euro', 'EUR'], ['euros', 'EUR'], ['shekel', 'ILS'], ['shekels', 'ILS'],
+  ['yen', 'JPY'], ['rupee', 'INR'], ['rupees', 'INR'], ['franc', 'CHF'], ['francs', 'CHF'],
+])
+const DOLLAR_NATION: ReadonlyMap<string, string> = new Map([
+  ['us', 'USD'], ['canadian', 'CAD'], ['australian', 'AUD'], ['singapore', 'SGD'], ['hk', 'HKD'],
+])
+const WORD2_AT = /(\p{L}{1,12})(?:[ \t](\p{L}{1,12}))?/uy
+
+function currencyWordAt(s: string, i: number): { code: string; end: number } | null {
+  WORD2_AT.lastIndex = i
+  const m = WORD2_AT.exec(s)
+  if (!m) return null
+  const w1 = m[1]!.toLowerCase()
+  const w2 = m[2]?.toLowerCase()
+  const e1 = i + m[1]!.length
+  if (isWordAt(s, e1)) return null
+  if ((w1 === 'pound' || w1 === 'pounds') && w2 === 'sterling' && !isWordAt(s, i + m[0].length)) return { code: 'GBP', end: i + m[0].length }
+  if (DOLLAR_NATION.has(w1) && (w2 === 'dollar' || w2 === 'dollars') && !isWordAt(s, i + m[0].length)) {
+    return { code: DOLLAR_NATION.get(w1)!, end: i + m[0].length }
+  }
+  const code = CURRENCY_WORDS.get(w1)
+  return code !== undefined ? { code, end: e1 } : null
 }
 
 function codeBefore(s: string, start: number): string {
@@ -955,10 +1014,26 @@ const MEASURE_UNITS: ReadonlyMap<string, string> = new Map([
   ['kb', 'kb'], ['mb', 'mb'], ['gb', 'gb'], ['tb', 'tb'], ['kwh', 'kwh'],
   // HARDENING(R3-4): clock suffixes, so "9am-5pm" is a range and 3am is not 3pm
   ['am', 'am'], ['pm', 'pm'],
+  // HARDENING(R3-7): spelled-out units map to the same canonical keys
+  // ("5 grams" is not "5 mg"; "80 pounds" is not "80 kg").
+  ['gram', 'g'], ['grams', 'g'], ['gramme', 'g'], ['grammes', 'g'],
+  ['milligram', 'mg'], ['milligrams', 'mg'], ['microgram', 'mcg'], ['micrograms', 'mcg'],
+  ['kilogram', 'kg'], ['kilograms', 'kg'], ['kilo', 'kg'], ['kilos', 'kg'],
+  ['litre', 'l'], ['litres', 'l'], ['liter', 'l'], ['liters', 'l'],
+  ['millilitre', 'ml'], ['millilitres', 'ml'], ['milliliter', 'ml'], ['milliliters', 'ml'],
+  ['metre', 'm'], ['metres', 'm'], ['meter', 'm'], ['meters', 'm'],
+  ['kilometre', 'km'], ['kilometres', 'km'], ['kilometer', 'km'], ['kilometers', 'km'],
+  ['centimetre', 'cm'], ['centimetres', 'cm'], ['centimeter', 'cm'], ['centimeters', 'cm'],
+  ['millimetre', 'mm'], ['millimetres', 'mm'], ['millimeter', 'mm'], ['millimeters', 'mm'],
+  ['mile', 'mi'], ['miles', 'mi'], ['pound', 'lb'], ['pounds', 'lb'], ['ounce', 'oz'], ['ounces', 'oz'],
+  ['inch', 'in'], ['inches', 'in'], ['foot', 'ft'], ['feet', 'ft'],
+  ['millisecond', 'ms'], ['milliseconds', 'ms'], ['msec', 'ms'],
+  ['kilobyte', 'kb'], ['kilobytes', 'kb'], ['megabyte', 'mb'], ['megabytes', 'mb'],
+  ['gigabyte', 'gb'], ['gigabytes', 'gb'], ['terabyte', 'tb'], ['terabytes', 'tb'],
 ])
 // written glued only: "5in" is inches, "5 in the box" is not
 const GLUED_ONLY: ReadonlySet<string> = new Set(['in'])
-const UNIT_WORD_AT = /[\p{L}µ]{1,8}/uy
+const UNIT_WORD_AT = /[\p{L}µ]{1,12}/uy
 
 function measureUnitAt(s: string, end: number): { unit: string; end: number } | null {
   let u = end
