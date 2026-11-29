@@ -1191,10 +1191,27 @@ function scanProperNouns(s: string, stopwords: ReadonlySet<string>, functionWord
       // Core script") is a product name, not a person or organisation claim:
       // not extracted. (Chosen over per-word grounding, which could not
       // clear "GitHub Actions" against ".github/workflows/ci.yml".)
-      const product = !atStart && run.some(t => isCamelBrand(t.text))
+      // HARDENING(R3-3): ... but a span after a person cue is never dropped
+      // ("approved by JoAnn Torres", "by Michael TorresGroup"), and otherwise
+      // only the CamelCase token is dropped: the rest is scanned on its own.
+      const product = !atStart && !personCue(s, toks, a) && run.some(t => isCamelBrand(t.text))
       const ok = !allStop && !product && (!atStart || proseFollows(s, toks[j]!.end))
       if (product) {
-        // nothing
+        let k = 0
+        while (k < run.length) {
+          if (isCamelBrand(run[k]!.text)) {
+            k++
+            continue
+          }
+          let e = k
+          while (e + 1 < run.length && !isCamelBrand(run[e + 1]!.text)) e++
+          if (e > k) {
+            const start = run[k]!.start
+            const end = run[e]!.end
+            out.push({ text: s.slice(start, end), type: 'proper_noun', start, end })
+          } else noteSingle(run[k]!, singleCue(s, toks, a + k))
+          k = e + 1
+        }
       } else if (ok) {
         const start = toks[a]!.start
         const end = toks[j]!.end
@@ -1210,7 +1227,7 @@ function scanProperNouns(s: string, stopwords: ReadonlySet<string>, functionWord
       // after a person cue ("approved by Henderson", "with Patel", "Dr. Chen")
       // or as a possessive ("Henderson's"). "In Python", "the Docker build",
       // "in Excel", "use PowerShell" are not names. Repeats (>= 2) still are.
-      noteSingle(toks[a]!, toks[a]!.poss === true || personCue(s, toks, a))
+      noteSingle(toks[a]!, toks[a]!.poss === true || personCue(s, toks, a) || singleCue(s, toks, a, atStart))
     }
     i = j
   }
@@ -1268,6 +1285,80 @@ function personCue(s: string, toks: WordTok[], a: number): boolean {
   const prev = toks[a - 1]!
   if (!/^[ \t]{1,3}$/.test(s.slice(prev.end, t.start))) return false
   return PERSON_CUES.has(prev.text.toLowerCase())
+}
+
+// HARDENING(R3-2): further cues for a single capitalised word mentioned once
+// ("The refund is fine, Henderson said.", "Signed, Henderson", "| Henderson |
+// $50 |", "Approver: Henderson", "and Henderson approved it"):
+//   - a trailing claim verb, mid-sentence only (a sentence-initial "Refund
+//     approved." is a status line, not a name);
+//   - a sign-off ("Signed," "Regards," "Best," "Thanks," at line start, or a
+//     dash "—" / "-- " at line start or after a sentence end);
+//   - alone in a Markdown table cell (header rows excluded);
+//   - alone after a label colon at the end of a line.
+// "In Python", "the Docker build", "in Excel", "use PowerShell" match none.
+const TRAILING_CUES: ReadonlySet<string> = new Set([
+  'said', 'says', 'approved', 'signed', 'confirmed', 'wrote', 'replied', 'agreed',
+  'authorised', 'authorized', 'rejected', 'denied',
+])
+const SIGNOFF_RE = /^(?:signed|regards|best|best regards|kind regards|warm regards|thanks|thank you|many thanks|cheers|sincerely|yours sincerely|yours truly|respectfully)$/i
+
+function singleCue(s: string, toks: WordTok[], a: number, atStart = false): boolean {
+  const t = toks[a]!
+  const next = toks[a + 1]
+  if (!atStart && next !== undefined && /^[ \t]{1,3}$/.test(s.slice(t.end, next.start)) &&
+    TRAILING_CUES.has(next.text.toLowerCase())) return true
+  return signoffBefore(s, t.start) || tableCell(s, t.start, t.end) || labelLine(s, t.start, t.end)
+}
+
+function lineStart(s: string, i: number): number {
+  let k = i
+  while (k > 0 && i - k < SPAN && s.charAt(k - 1) !== '\n') k--
+  return k
+}
+
+function signoffBefore(s: string, start: number): boolean {
+  let j = start - 1
+  while (j >= 0 && start - j < 8 && (s.charAt(j) === ' ' || s.charAt(j) === '\t')) j--
+  if (j < 0) return false
+  const c = s.charAt(j)
+  if (c === '\u{2014}' || c === '\u{2013}' || (c === '-' && s.charAt(j - 1) === '-')) {
+    let k = c === '-' ? j - 2 : j - 1
+    while (k >= 0 && j - k < 8 && (s.charAt(k) === ' ' || s.charAt(k) === '\t')) k--
+    return k < 0 || '\n.!?'.includes(s.charAt(k))
+  }
+  if (c === '\n') { // the name on the line after the sign-off
+    j--
+    if (s.charAt(j) === '\r') j--
+    while (j >= 0 && (s.charAt(j) === ' ' || s.charAt(j) === '\t')) j--
+  }
+  if (s.charAt(j) !== ',') return false
+  const ls = lineStart(s, j)
+  return SIGNOFF_RE.test(s.slice(ls, j).trim())
+}
+
+function tableCell(s: string, start: number, end: number): boolean {
+  let a = start - 1
+  while (a >= 0 && (s.charAt(a) === ' ' || s.charAt(a) === '\t')) a--
+  let b = end
+  while (b < s.length && (s.charAt(b) === ' ' || s.charAt(b) === '\t')) b++
+  if (s.charAt(a) !== '|' || s.charAt(b) !== '|') return false
+  // header row: the next line is the |---| separator
+  let nl = b
+  while (nl < s.length && nl - b < SPAN && s.charAt(nl) !== '\n') nl++
+  if (s.charAt(nl) !== '\n') return true
+  nl++
+  return !/^[ \t]*\|?[ \t]*:?-{3,}/.test(s.slice(nl, nl + 12))
+}
+
+function labelLine(s: string, start: number, end: number): boolean {
+  let a = start - 1
+  while (a >= 0 && start - a < 8 && (s.charAt(a) === ' ' || s.charAt(a) === '\t')) a--
+  if (s.charAt(a) !== ':' || a === 0 || s.charAt(a - 1) === ':') return false
+  let b = end
+  if (s.charAt(b) === '.') b++
+  while (b < s.length && (s.charAt(b) === ' ' || s.charAt(b) === '\t' || s.charAt(b) === '\r')) b++
+  return b >= s.length || s.charAt(b) === '\n'
 }
 
 // "GitHub", "PowerShell", "JavaScript" (but not "McDonald", "MacArthur", "DeVito")
