@@ -874,7 +874,7 @@ export function scanNumberTokens(s: string, forIndex: boolean): NumberToken[] {
     if (drop) tok.drop = true
     // HARDENING(R3-4): "up to 5", "at least 18", "the maximum group size is
     // 12": a lone number carrying a bound word may match that end of a range.
-    if (!exact && !percent) {
+    if (!forIndex && !exact && !percent) { // output side only (context ranges are matched by key)
       const before = s.slice(Math.max(0, start - 48), start)
       if (BOUND_HI_RE.test(before)) tok.bound = 'hi'
       else if (BOUND_LO_RE.test(before)) tok.bound = 'lo'
