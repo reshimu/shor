@@ -1163,6 +1163,11 @@ function lookupEntity(r: RawEntity, seg: ReadySegment, env: LookupEnv): LookupRe
       // path ("example.com.evil.io", "/api/admin").
       const rawText = stripInvisible(r.text)
       if (/[^\x00-\x7F]/.test(rawText)) return null
+      // HARDENING(R3-12): an http(s) URL written in the context is always
+      // captured by the scanner (and is then in the index under its host), so
+      // the O(context) text fallback cannot find it there either: skipped
+      // (999 localhost URLs vs 999 segments took 1.3-1.8 s).
+      if (/^https?:\/\//i.test(rawText)) return null
       let form = normalizeText(rawText, true)
       while (form.endsWith('/')) form = form.slice(0, -1)
       const view = casedView(seg, strict, env.maxContext)
