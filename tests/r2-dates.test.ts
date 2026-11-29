@@ -37,10 +37,13 @@ describe('R-M3 ambiguous numeric dates', () => {
 })
 
 describe('R-M3 year required when the output states one', () => {
-  it('a context date without a year does not ground an output date with one', () => {
+  // HARDENING(R3-6): round 3 replaced "not found" by an advisory signal (the
+  // year is checked against the rest of the segment first).
+  it('a context date without a year: year_unverified (advisory), flagged under strictSignals', () => {
     const r = run('Renewal is on January 15, 2031.', 'Your renewal is on Jan 15.')
-    assert.notEqual(r.level, 'GROUNDED')
-    assert.equal(r.flagForReview, true)
+    assert.ok(r.hallucinationSignals.some(s => s.kind === 'year_unverified'))
+    assert.equal(run('Renewal is on January 15, 2031.', 'Your renewal is on Jan 15.', { strictSignals: true }).flagForReview, true)
+    assert.equal(level('Renewal is on January 15, 2031.', 'Renewal on Jan 15. Term: 2031.'), 'GROUNDED')
   })
   it('an output date without a year still matches a context date with one', () => {
     assert.equal(level('Your subscription renews on April 1.', 'next_renewal: April 1, 2026'), 'GROUNDED')

@@ -59,6 +59,8 @@ interface Segment {
   wordIdx?: Map<string, Hit[]>
   dateIdx?: Map<string, Array<{ y: number | null; order: 'mdy' | 'dmy' | undefined; hit: Hit }>>
   urlIdx?: Map<string, Array<{ c: CanonUrl; hit: Hit }>>
+  /** HARDENING(R3-6): year → whether it occurs in this segment */
+  years?: Map<number, boolean>
   /** HARDENING(R3-5/R3-12): national digits (and the last 7 of a 10-digit number) → phones */
   phoneIdx?: Map<string, Array<{ cc: string; hit: Hit }>>
   /** HARDENING(R3-10/R3-12): id text → hits, and id numeric tail → hits */
@@ -93,6 +95,8 @@ interface LookupResult {
   form: string
   matchedBy: 'exact' | 'value'
   unitUnverified?: boolean
+  /** HARDENING(R3-6): matched a context date that states no year */
+  yearUnverified?: boolean
 }
 
 type BaseResult = Pick<ClassifyResult, 'level' | 'score' | 'entities' | 'explanation' | 'flagForReview'>
@@ -318,6 +322,7 @@ function classifySnapshot(snap: InputSnapshot): ClassifyResult {
       if (res.matchedBy !== 'exact') ent.matchedBy = res.matchedBy
       if (useRefs) ent.sourceRef = { index: where!.index, source: where!.source, trusted: true }
       if (res.unitUnverified) signals.push({ kind: 'unit_unverified', text: r.text })
+      if (res.yearUnverified) signals.push({ kind: 'year_unverified', text: r.text })
     } else if (r.obfuscated === true) {
       // HARDENING(R-H1): never looked up; always flagged (see below).
       signals.push({ kind: 'obfuscated_entity', text: r.text })
@@ -380,7 +385,8 @@ function classifySnapshot(snap: InputSnapshot): ClassifyResult {
   const nFound = entities.filter(e => e.found).length
   const strictSignals = opts.strictSignals === true
   const signalFlag = strictSignals && signals.some(s =>
-    s.kind === 'polarity_mismatch' || s.kind === 'unsupported_assertion' || s.kind === 'unit_unverified')
+    s.kind === 'polarity_mismatch' || s.kind === 'unsupported_assertion' || s.kind === 'unit_unverified' ||
+    s.kind === 'year_unverified')
   // HARDENING(R-F05): an unsupported completion claim flags only under
   // claimFlag 'flag' (or strictSignals, above).
   const claimFlagged = claimFlag === 'flag' && assertionSignals.length > 0
@@ -632,6 +638,35 @@ function numMatch(r: RawEntity, e: NumEntry): boolean {
   return true
 }
 
+// HARDENING(R3-12): index entries whose text is the output date verbatim
+// (reported as an exact match, as the text search did).
+function dateIndexExact(seg: ReadySegment, form: string, r: RawEntity): Hit[] | null {
+  const idx = dateIndex(seg)
+  const hay = seg.ctx.normalized
+  const out: Hit[] = []
+  const seen = new Set<number>()
+  for (const k of r.keys ?? []) {
+    for (const e of idx.get(`${k.m}-${k.d}`) ?? []) {
+      if (seen.has(e.hit[0]) || hay.slice(e.hit[0], e.hit[1]) !== form) continue
+      seen.add(e.hit[0])
+      out.push(e.hit)
+    }
+  }
+  return out.length > 0 ? out.sort((a, b) => a[0] - b[0]) : null
+}
+
+// HARDENING(R3-6): does the year occur in the segment (not inside a longer
+// digit run)? Cached per segment and year.
+function yearInSegment(seg: ReadySegment, y: number): boolean {
+  if (seg.years === undefined) seg.years = new Map()
+  let v = seg.years.get(y)
+  if (v === undefined) {
+    v = new RegExp(`(?<!\\d)${y}(?!\\d)`).test(seg.ctx.normalized)
+    seg.years.set(y, v)
+  }
+  return v
+}
+
 // HARDENING(R3-5/R3-12): phone numbers compared by digits through an index
 // (999 phones against 220k near-miss phones took 1.1 s as text searches).
 function phoneIndex(seg: ReadySegment): Map<string, Array<{ cc: string; hit: Hit }>> {
@@ -790,11 +825,17 @@ function findInSegments(
     }
     order = picked
   }
+  // HARDENING(R3-6): a match that carries an advisory doubt (unit / year
+  // unverified) is kept as a fallback while later segments are searched for
+  // a clean one.
+  let weak: { res: LookupResult; seg: ReadySegment } | null = null
   for (const seg of order) {
     const res = lookupEntity(r, seg, env)
-    if (res !== null) return { res, seg }
+    if (res === null) continue
+    if (res.yearUnverified !== true && res.unitUnverified !== true) return { res, seg }
+    weak ??= { res, seg }
   }
-  return null
+  return weak
 }
 
 // original [a, b) → normalized [x, y) through the monotonic offset map
@@ -927,8 +968,17 @@ function lookupEntity(r: RawEntity, seg: ReadySegment, env: LookupEnv): LookupRe
     }
     case 'date': {
       const form = normalizeText(r.text, strict)
-      const exact = textSearch(form, seg, strict, budget)
+      // HARDENING(R3-12): a calendar date with canonical keys is decided by the
+      // date index (the context runs through the same scanner, so identical
+      // text is always indexed); only key-less forms (Q3, FY2026, "3 days")
+      // need the O(context) text search.
+      const keyed = (r.keys ?? []).length > 0
+      const exact = keyed ? null : textSearch(form, seg, strict, budget)
       if (exact) return { hits: exact, form, matchedBy: 'exact' }
+      if (keyed) {
+        const h = dateIndexExact(seg, form, r)
+        if (h !== null) return { hits: h, form, matchedBy: 'exact' }
+      }
       // HARDENING(F11/F22): canonical calendar comparison. A year in the output
       // must match a year in the context (the old "Jan 15" alternate grounded
       // 2024-01-15 against "Jan 15, 2023").
@@ -938,19 +988,27 @@ function lookupEntity(r: RawEntity, seg: ReadySegment, env: LookupEnv): LookupRe
       // numeric date (output or context) is used.
       const order = env.dateOrder
       const idx = dateIndex(seg)
+      let weak: LookupResult | null = null
       for (const k of r.keys ?? []) {
         if (order !== 'either' && k.order !== undefined && k.order !== order) continue
         const list = idx.get(`${k.m}-${k.d}`)
         if (list === undefined) continue
-        const hits = list
-          .filter(e => (k.y === null || e.y === k.y) && (order === 'either' || e.order === undefined || e.order === order))
-          .map(e => e.hit)
-        if (hits.length > 0) {
-          const y = k.y === null ? '' : `${k.y}-`
-          return { hits, form: `${y}${String(k.m).padStart(2, '0')}-${String(k.d).padStart(2, '0')}`, matchedBy: 'value' }
+        const okOrder = list.filter(e => order === 'either' || e.order === undefined || e.order === order)
+        const hits = okOrder.filter(e => k.y === null || e.y === k.y).map(e => e.hit)
+        const form = `${k.y === null ? '' : `${k.y}-`}${String(k.m).padStart(2, '0')}-${String(k.d).padStart(2, '0')}`
+        if (hits.length > 0) return { hits, form, matchedBy: 'value' }
+        // HARDENING(R3-6): a context date with no year ("next_renewal: April
+        // 1") grounds an output date with one when that year appears elsewhere
+        // in the same trusted segment ("year: 2026", "FY2027"); otherwise it
+        // is matched with an advisory `year_unverified` signal instead of
+        // being reported not found.
+        const yearless = okOrder.filter(e => e.y === null).map(e => e.hit)
+        if (yearless.length > 0 && k.y !== null) {
+          if (yearInSegment(seg, k.y)) return { hits: yearless, form, matchedBy: 'value' }
+          weak ??= { hits: yearless, form, matchedBy: 'value', yearUnverified: true }
         }
       }
-      return null
+      return weak
     }
     case 'identifier': {
       // HARDENING(R3-12): an "ORD-5000"-shaped id is decided by the id index

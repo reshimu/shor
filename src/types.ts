@@ -116,6 +116,8 @@ export interface HallucinationSignal {
     | 'config_error'
     /** HARDENING(R-H1): a mark / format character hidden inside a number or name. */
     | 'obfuscated_entity'
+    /** HARDENING(R3-6): an output date's year is not stated in the matching context date or its segment. */
+    | 'year_unverified'
   text: string
 }
 
