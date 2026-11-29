@@ -171,10 +171,11 @@ Throughput translates directly. At p99 = 34 ms, a single thread evaluates ~30 tr
 
 - `level` is `PARTIAL` or `UNGROUNDED`; or
 - an entity hid a mark / format character inside a number or name (`obfuscated_entity`); or
+- a completion claim's only evidence in trusted context is negated or contradicted (`contradicted_claim`, round 3 — at every level, whatever `claimFlag` says); or
 - the input could not be classified (`invalid_input`, `input_too_large`, `entity_cap_exceeded`, `config_error` — always `INDETERMINATE`); or
 - `level` is `INDETERMINATE` and, under the default `flagIndeterminate: 'auto'`, the output carries entities that were looked up and not found, is in a script SHOR cannot check (`unverifiable_script`, `low_lexical_overlap`, `polarity_mismatch`), or is at least `indeterminateFlagLength` (280) characters **and** contains digits or mid-sentence capitalised words that no entity covered; or
-- `strictSignals: true` and an advisory signal fired (`polarity_mismatch`, `unsupported_assertion`, `unit_unverified`); or
-- `claimFlag: 'flag'` and an `INDETERMINATE` output makes an unsupported completion claim.
+- `strictSignals: true` and an advisory signal fired (`polarity_mismatch`, `unsupported_assertion`, `unit_unverified`, `year_unverified`); or
+- `claimFlag: 'flag'` and the output makes an unsupported completion claim (round 3: at every level, not only `INDETERMINATE`).
 
 It is `false` otherwise. By default an unsupported completion claim ("Done.", "Email sent.") is **reported** in `assertionSignals` but does not flag (owner decision, `claimFlag: 'advisory'`). In 0.1.1, `INDETERMINATE` was never flagged; `flagIndeterminate: 'never'` restores that.
 
@@ -220,6 +221,8 @@ Normalization generates multiple forms — `$4.2M` is checked as both the litera
 
 *0.2.0 (review round 2):* a number is compared by value **and** its qualifiers. A currency-bearing output never matches a different currency (`€4,200` ≠ `$4,200`; `$` is read as USD; ISO codes before or after the amount count); a bare number never matches a percentage (`15 seats` ≠ `15%`); the sign is part of the value (`500` ≠ `-500`). A closed list of measurement units is part of the value (`mg g kg mcg/µg lb oz ml l km m cm mm mi ft in ms s/sec min h/hr/hours days weeks months years bps/basis points KB MB GB TB kWh °C °F`, glued or spaced; `in` only glued): `5 mg` ≠ `5 g`, `25 basis points` ≠ `25%`. A unit the context number does not state, or a plain noun (`47 customers` vs `47 clients`), stays advisory (`unit_unverified`). A range end only matches the same range (`20 days` ≠ `10-20 days`; `7 to 12` = `7-12`). Digits glued to `LETTERS-` are an id (`ORD-5000` is the identifier `ORD-5000`, not the number 5000); phone shapes (`555-0100`, `(212) 555-0100`), a zip after a US state code (`NJ 10001`) and the parts of an ISO date are not standalone numbers in the context (an ISO date's year still grounds a bare year). The text fallback refuses a match preceded by `-` or followed by `%`.
 
+*Round 3:* `between 5 and 10` and `9am-5pm` are ranges (`am` / `pm` are units, so `3am` ≠ `3pm`); a lone number after a bound word (`up to`, `at most`, `no more than`, `maximum … is`, `at least`, `no fewer than`, `minimum …`) matches that end of a context range (`up to 5` = `3-5`; `at least 18` = `18-65`), and the text fallback no longer grounds a range head (`4` in `4-12`). Phone numbers compare by digits, country code optional on either side (`(212) 555-0100` = `212-555-0100` = `+1 212 555 0100`; `555-0100` still matches `(212) 555-0100`). A bare number named by an id noun or `#` (`Order 5000`, `Ticket #2291`) matches the numeric tail of an id (`ORD-5000`, `INC-2291`). Spelled units map to the symbol keys (`grams` = `g` ≠ `mg`, `micrograms` = `mcg`, `pounds` = `lb`, `miles` = `mi`, `kilometers` = `km`, litres, metres, ounces, inches, feet, …) and currency words to codes (`dollars` USD, `euros` EUR, `shekels` ILS, `yen`, `rupees`, `francs`, `pounds sterling` GBP, `Canadian dollars` CAD). Dollar prefixes carry their own code: `C$`/`CA$` CAD, `A$`/`AU$` AUD, `NZ$`, `HK$`, `S$` SGD, `MX$`, `R$` BRL, `US$` USD. A version `2.4.1` is grounded by `v2.4.1`.
+
 ### `date`
 
 Catches: ISO dates, named months, quarters, fiscal years, relative durations.
@@ -234,6 +237,8 @@ classify({
 Normalization is bidirectional between ISO (`2024-01-15`) and written forms (`Jan 15, 2024`, `Jan 15 2024`, `Jan 15`). Quarter forms (`Q3`, `Q3 2024`) match themselves only; `Q3` does **not** match `third quarter`. Relative durations (`3 days ago`, `2 weeks ago`) match themselves and overlap with `number`; the tiebreaker prefers `date` when another date-typed entity sits within 30 characters in the same sentence, otherwise `number`.
 
 *0.2.0 (review round 2):* when the output states a year, the context date must state the same year (`renews January 15, 2031` is not grounded by `renewal on Jan 15`). An ambiguous numeric date (`4/3/2026`) is read per `options.dateOrder`: `'either'` (default, unchanged) accepts either reading, `'mdy'` / `'dmy'` only that one — on both sides. Identical text always matches.
+
+*Round 3 (replaces the year rule above):* a context date with no year (`next_renewal: April 1`) grounds an output date with one when that year appears elsewhere in the same trusted segment (`year: 2026`, `FY2027`); otherwise the date is matched with the advisory signal `year_unverified` (flags only under `strictSignals`). A clean match in another segment is preferred.
 
 ### `identifier`
 
@@ -287,7 +292,9 @@ classify({
 
 Bare domains (no `http://`) require either a path component (`example.com/docs`) or one of a fixed set of ~25 known TLDs (`com`, `org`, `ai`, `io`, …). This avoids treating sentence-ending phrases like `End.Of.Day` as a URL. Trailing punctuation is stripped, query strings are preserved, and the lookup is lowercased with the trailing slash stripped — `https://example.com/` matches `https://example.com` and vice versa.
 
-*0.2.0 (review round 2):* URLs are canonicalised from the raw text in both modes (NFC, invisible characters removed). Only ASCII is lowercased in the host; a host is never accent-folded (`paypál.com` ≠ `paypal.com`) and an internationalised host compares by its punycode form. A leading `www.` is ignored and query parameters compare in any order. An explicit scheme must match an explicit scheme (`http://` ≠ `https://`; a schemeless side matches either). Paths are case-sensitive and must be equal (modulo a trailing slash): `/accounts` is **not** grounded by `/accounts/123/close`. A bare host (`github.com`) is grounded by any URL on that host. When the context contains no URL on the output's host, a case-preserving whole-URL text match is the fallback (for `localhost:3000/api` and similar).
+*0.2.0 (review round 2):* URLs are canonicalised from the raw text in both modes (NFC, invisible characters removed). Only ASCII is lowercased in the host; a host is never accent-folded (`paypál.com` ≠ `paypal.com`) and an internationalised host compares by its punycode form. A leading `www.` is ignored and query parameters compare in any order. An explicit scheme must match an explicit scheme (`http://` ≠ `https://`; a schemeless side matches either). Paths are case-sensitive and must be equal (modulo a trailing slash): `/accounts` is **not** grounded by `/accounts/123/close`. A bare host (`github.com`) is grounded by any URL on that host. When the context contains no URL on the output's host, a case-preserving whole-URL text match is the fallback for scheme-less forms (`localhost:3000/api` and similar).
+
+*Round 3:* an e-mail address is one entity of type `url`, compared whole against the addresses in the context (case-insensitive): `mallory@acme.com` is not grounded by `dana@acme.com`. A bare host (`acme.com`) is still grounded by an address on it.
 
 ### `proper_noun`
 
@@ -302,7 +309,7 @@ classify({
 
 Multi-word names (`New York City`) are recognized as one entity. Single capitalized words are subject to a 2+ occurrence rule because a single capitalized word at sentence start is usually just a sentence-starter, not a name; requiring repetition reduces false positives without missing actual named entities, which tend to recur in the same output. Capitalized stopwords (`The`, `And`, `It`) are filtered. You can replace the stopword list via `options.stopwords`.
 
-*0.2.0 (review round 2):* a single capitalised word mentioned once is a name only after a person cue (`by`, `with`, `from`, `to`, `per`, `cc`, or an honorific such as `Dr.` / `Mr.` / `Ms.` / `Prof.`) or as a possessive (`Henderson's`); repeated ≥ 2 times it is a name anywhere. So `approved by Henderson` and `Dr. Chen` are checked; `In Python`, `the Docker build`, `in Excel`, `use PowerShell` are not. A mid-sentence title-case span containing a CamelCase brand word (`the GitHub Actions workflow`) is treated as a product name and not extracted (`McDonald`, `MacArthur`, `DeVito` are not brands). A sentence-initial multi-word name is also tried without its first word only when that word is a function word, calendar word or imperative (`Call Foo now`) — `Robert Mueller` is no longer grounded by `Jane Mueller`. After a Hebrew/Arabic honorific, one word is taken unless the two-word pair recurs or ends the clause; a two-word form also tries honorific + first word (`הרב כהן יתקיים` → `הרב כהן`).
+*0.2.0 (review round 2):* a single capitalised word mentioned once is a name only after a person cue (`by`, `with`, `from`, `to`, `per`, `cc`, or an honorific such as `Dr.` / `Mr.` / `Ms.` / `Prof.`) or as a possessive (`Henderson's`); repeated ≥ 2 times it is a name anywhere. So `approved by Henderson` and `Dr. Chen` are checked; `In Python`, `the Docker build`, `in Excel`, `use PowerShell` are not. A mid-sentence title-case span containing a CamelCase brand word (`the GitHub Actions workflow`) is treated as a product name and not extracted (`McDonald`, `MacArthur`, `DeVito` are not brands). A sentence-initial multi-word name is also tried without its first word only when that word is a function word, calendar word or imperative (`Call Foo now`) — `Robert Mueller` is no longer grounded by `Jane Mueller`. *Round 3:* also a trailing claim verb mid-sentence (`The refund is fine, Henderson said.`, `and Okafor signed it` — `said says approved signed confirmed wrote replied agreed authorised/authorized rejected denied`), a sign-off (`Signed,` `Regards,` `Best,` `Thanks,` at line start, or a `—` / `-- ` dash at line start or after a sentence), a capitalised word alone in a Markdown table cell (header rows excluded) or alone after a label colon at the end of a line (`Approver: Henderson`). A sentence-initial status line (`Refund approved.`) is not a name. A span after a person cue is never dropped as a product (`approved by JoAnn Torres`, `by Michael TorresGroup`); otherwise only the CamelCase token is dropped. After a Hebrew/Arabic honorific two words are taken unless the second is on a closed verb list (`הרב כהן יתקיים`, `الشيخ أحمد قال`) or an honorific suffix (`שליט"א`); the round-2 honorific + first-word fallback is gone (it grounded `הרב משה לוי` by `הרב משה כהן`), and a one-word name grounds only where the context name ends too (clause end or a non-name word after it).
 
 ---
 
@@ -330,7 +337,8 @@ interface ClassifyInput {
   context: string                   // may be '' when contextSegments is given
   /** 0.2.0: provenance-aware context. A segment is trusted only when
    *  `trusted` is absent or exactly `true`; any other value ('false', 0, null)
-   *  makes it untrusted and adds an `invalid_input` signal. Untrusted segments
+   *  makes it untrusted and adds an `invalid_input` signal (round 3: an
+   *  inherited `trusted` — class getter, prototype — counts too). Untrusted segments
    *  never ground an entity. */
   contextSegments?: Array<string | { text: string; trusted?: boolean; source?: string }>
   options?: ClassifyOptions
@@ -403,6 +411,7 @@ type SignalKind =
   | 'low_lexical_overlap' | 'invalid_input' | 'input_too_large'
   | 'entity_cap_exceeded' | 'config_error'
   | 'obfuscated_entity'               // round 2
+  | 'year_unverified' | 'contradicted_claim' // round 3
 
 type EntityType =
   | 'proper_noun'
@@ -867,7 +876,7 @@ reproductions: one test per finding in `tests/hardening-stress.test.ts`. What ch
 | Numbers | literal text, `$5000` extracted as `$500` | compared by value on both sides: `$4.2M` = `4,200,000` = `4.2 million`; unit words are display-only (`unit_unverified` signal when the exact phrase is absent); spelled-out cardinals are parsed |
 | Dates | literal text + a few alternates; year could be dropped | calendar comparison (`3/4/2026`, `March 4, 2026`, `4 March 2026`, `2026-03-04`); a year in the output must match |
 | URLs | substring | canonical: `www.` / trailing slash / query order ignored; host must match exactly; scheme and path rules tightened in [round 2](#review-round-2-020) |
-| Proper nouns | ASCII `[A-Z][a-z]+`, never at sentence start, single words only if repeated | Unicode (`José García`, `Иван Петров`); sentence-initial names when prose follows; single names mentioned once mid-sentence; Hebrew/Arabic names after an honorific or repeated twice |
+| Proper nouns | ASCII `[A-Z][a-z]+`, never at sentence start, single words only if repeated | Unicode (`José García`, `Иван Петров`); sentence-initial names when prose follows; a single name mentioned once only with a cue — person word or honorific before it (`by`, `with`, `Dr.`), a possessive, a trailing claim verb (`, Henderson said`), a sign-off (`Signed, Henderson`), alone in a table cell or after a label (`Approver: Henderson`) — or when repeated; Hebrew/Arabic names after an honorific or repeated twice ([round 2](#review-round-2-020), [round 3](#review-round-3-020)) |
 | Quotes | `"…"`, `'…'`, `` `…` `` | also `“…”`, `‘…’`, `«…»`, `„…“`, `「…」`, `״…״`; the gershayim in `ד"ר` is not a quote |
 | `INDETERMINATE` | never flagged | flagged when non-trivial (see `flagIndeterminate`; narrowed in [round 2](#review-round-2-020)) |
 | `minEntities` ≤ 0 / NaN | zero entities ⇒ `GROUNDED` | treated as 1 |
@@ -900,9 +909,10 @@ trusted context); `cooccurrenceScore: number | null`; per entity `matchedBy?: 'v
 
 Signal kinds: `ungrounded_entity`, `untrusted_source_only`, `unsupported_assertion`, `polarity_mismatch`,
 `unit_unverified`, `low_lexical_overlap`, `unverifiable_script`, `invalid_input`, `input_too_large`,
-`entity_cap_exceeded`, `config_error`, `obfuscated_entity` (round 2). `polarity_mismatch`, `unsupported_assertion`
-and `unit_unverified` are advisory: they never change `level`, and they change `flagForReview` only with
-`strictSignals: true` (or, for `unsupported_assertion` on an `INDETERMINATE` result, `claimFlag: 'flag'`).
+`entity_cap_exceeded`, `config_error`, `obfuscated_entity` (round 2), `year_unverified`, `contradicted_claim`
+(round 3). `polarity_mismatch`, `unsupported_assertion`, `unit_unverified` and `year_unverified` are advisory: they
+never change `level`, and they change `flagForReview` only with `strictSignals: true` (or, for
+`unsupported_assertion`, `claimFlag: 'flag'`). `contradicted_claim` always flags.
 
 **Still not caught** (unchanged design limits): relation swaps without a negation cue ("Acme owes us" vs "we owe
 Acme"), role/value swaps inside one sentence, lowercase names, acronyms, homoglyphs, non-English spelled-out
@@ -938,6 +948,51 @@ round 26 / 35; after, defaults 16 / 42; `claimFlag: 'flag'` 20 / 45.
 `38.2 s`), backticked calls with empty parens (`` `db.query()` `` vs `db.query(sql)`), nicknames / middle names
 (`Buzz Aldrin`, `Rabbi Cohen` vs `Rabbi Yosef Cohen`), `p99` inside `latency_p99`, and short citations
 (`from the list`).
+
+### Review round 3 (0.2.0)
+
+A third adversarial review; every change is marked `HARDENING(R3-<id>)` / `HARDENING(I-<id>)` in the source and every
+reproduced case is a test in `tests/r3.test.ts` (plus the reviewer's 48 targeted faithful cases,
+`tests/data/r3_faithful48.json`). Faithful / fabricated flagged on the round-2 corpus (88 / 46): before 16 / 42,
+after 16 / 42; 48 targeted faithful: 19 → 5 flagged; 2,000 generated fabricated pairs: 1,846 → 2,000 flagged, with
+0 of 2,000 faithful twins flagged before and after.
+
+**Behaviour changes versus round 2**
+
+| Area | Round 2 | Round 3 |
+| --- | --- | --- |
+| Hebrew / Arabic honorific names | `הרב משה לוי` cut to `משה` and grounded by `הרב משה כהן` | second word dropped only when it is a closed-list verb / suffix; a one-word name must end where the context name ends |
+| Single names | person cue, possessive or repeat | also trailing claim verb, sign-off, table cell, label line; in long outputs a sentence-initial name + claim verb is an unchecked specific |
+| CamelCase spans | any CamelCase word dropped the whole span | after a person cue never dropped; otherwise only the CamelCase token |
+| Ranges | a range end matched only the same range | + `between X and Y`, `9am-5pm`, bound words (`up to 5` = the 5 of `3-5`); range heads refused by the text fallback |
+| Phones / ids | exact text; O(context) text search | digits (country code optional) / id index; `Order 5000` matches `ORD-5000` |
+| Yearless context dates | not found | year elsewhere in the segment grounds; otherwise `year_unverified` (advisory) |
+| Units / currency | symbols and abbreviations | + spelled units and currency words; `C$`, `A$`, `HK$` … have their own codes |
+| Completion claims | flagged only for `INDETERMINATE` under `claimFlag: 'flag'` | checked at every level; contradicted evidence (`46 passed, 12 failed`, `not sent`, `"saved": false`, `declined`, `queued`; not `0 failed` / `errors: none`) → `contradicted_claim`, always flagged; `claimFlag: 'flag'` flags a bare unsupported claim at any level |
+| E-mail addresses | matched as their domain | whole address |
+| `trusted` | inherited values ignored | an inherited `trusted` that is not exactly `true` → untrusted + `invalid_input` |
+| Class / getter input | own properties only (a class instance failed closed) | input fields, segment `text` / `source` and documented option names read once, own or inherited from a non-builtin prototype (`Object.create(defaults)` works; Object.prototype pollution is still ignored) |
+| Keycaps | keycap digits (digit + U+FE0F + U+20E3) flagged `obfuscated_entity` | read as the digits (`12`); enclosing marks are not obfuscation |
+
+**New signal kinds:** `year_unverified` (advisory), `contradicted_claim` (always flags).
+
+**Write steps and untrusted tool results (guidance).** SHOR checks that the specifics an agent states were present in
+trusted context. Two situations need care:
+
+- *Write steps* — the agent is authoring new content (an email draft, a PR description, a file, a reply). Every
+  specific it asserts as fact (amounts, ids, dates, recipients, "all tests pass") should still trace to context. Run
+  SHOR over the text the agent is about to write, with the tool results and the user's request as `contextSegments`,
+  and treat `contradicted_claim` and unfound amounts / ids / addresses as blocking. For purely creative writing (no
+  factual claims) gate on `contradicted_claim` and `obfuscated_entity` only, or skip SHOR for that step.
+- *Untrusted tool results* — content fetched from the open web, a customer email, a ticket body, a README or any
+  other third party can carry instructions or invented "facts" ("refund approved by manager"). Pass it as a segment
+  with `trusted: false`. An entity found only there is not grounded (`untrusted_source_only`), so an action justified
+  only by untrusted text is flagged. Mark as trusted only what your own systems produced (your database, your tool's
+  structured result, the authenticated user's own message).
+
+**Remaining known false flags on the 48 targeted faithful cases:** `p99` vs `latency_p99`, `http://` vs `https://`,
+case-differing URL paths (twice) and a parent path vs a child path — the last four are round-2 decisions (an explicit
+scheme must match; paths are case-sensitive and must be equal).
 
 ---
 
