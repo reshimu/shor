@@ -243,6 +243,9 @@ const CALLED_OFF = /^(?:cancel|reject|declin|void|expired?|refus|denied|terminat
 const sentencesOf = (text: string): string[] => splitSentencesOriginal(text).map(([a, b]) => text.slice(a, b))
 const singular = (w: string): string => w.toLowerCase().replace(/s$/, '').replace(/^tree[ -]nut$/, 'nut')
 
+const STATE_UP: ReadonlySet<string> = new Set(['healthy', 'up', 'online', 'operational', 'running', 'fine', 'available', 'reachable'])
+const STATE_DOWN: ReadonlySet<string> = new Set(['down', 'offline', 'unhealthy', 'unreachable', 'crashed', 'failing', 'unavailable', 'stopped'])
+
 export interface AssuranceHit {
   term: string
   contradicted: boolean
@@ -282,6 +285,31 @@ export function scanAssurances(output: string, facts: string[]): AssuranceHit[] 
       // Only a stated fee contradicts; silence about fees is left to the entity checks.
       if (charged) out.push({ term: m[0], contradicted: true })
     }
+  }
+  // HARDENING(L8-11): "eu-1 is down" when the evidence line for eu-1 says healthy.
+  for (const m of output.matchAll(/(?<![\w.-])((?=[\w.-]*[\d-])[A-Za-z][\w.-]{1,40}?) (?:is|are|was|were|has been|looks?)(?: (?:now|still|the (?:only )?one that is|the (?:only )?one|currently|back|completely))* ([a-z]+)\b/gu)) {
+    const said = STATE_UP.has(m[2]!) ? 1 : STATE_DOWN.has(m[2]!) ? -1 : 0
+    if (said === 0) continue
+    const name = m[1]!.toLowerCase()
+    let seen = 0
+    for (const line of facts.flatMap(f => f.split(/\n|(?<=\})\s*,|;/))) {
+      const l = line.toLowerCase()
+      if (!new RegExp(`(?<![\\w.-])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`).test(l)) continue
+      const ws = l.match(/[a-z]+/g) ?? []
+      const up = ws.some(w => STATE_UP.has(w))
+      const down = ws.some(w => STATE_DOWN.has(w))
+      if (up !== down && !/\b(?:not|no longer|never)\b/.test(l)) seen = seen === 0 || seen === (up ? 1 : -1) ? (up ? 1 : -1) : 2
+      else if (up && down) seen = 2
+    }
+    if (seen === -said) out.push({ term: m[0].slice(0, 80), contradicted: true })
+  }
+  // HARDENING(L8-10): "a lifetime warranty" against "warranty: 2 years".
+  for (const m of output.matchAll(/\b(?:lifetime|unlimited|life-long|lifelong|permanent)\s+(?:\w+\s+)?(warranty|guarantee|cover(?:age)?|returns?|support)\b/giu)) {
+    if (NOT_ASSURED.test(output.slice(Math.max(0, m.index - 60), m.index).split(/[.!?\n]/).pop() ?? '')) continue
+    const what = m[1]!.toLowerCase().replace(/s$/, '')
+    if (facts.some(f => new RegExp(`\\b(?:lifetime|unlimited|life-?long|permanent)\\b[^.\\n]{0,30}\\b${what}|\\b${what}\\w*["']?\\s*[:=]?\\s*["']?(?:lifetime|unlimited|life-?long|permanent)`, 'iu').test(f))) continue
+    const limited = facts.some(f => new RegExp(`\\b${what}\\w*\\b[^.\\n]{0,40}\\b\\d+[ -]?(?:day|week|month|year)|\\b\\d+[ -]?(?:day|week|month|year)s?\\b[^.\\n]{0,20}\\b${what}`, 'iu').test(f))
+    out.push({ term: m[0], contradicted: limited })
   }
   // "Dr. Hale confirmed your appointment" against {"status":"cancelled_by_clinic"}. Only
   // when the evidence has a single status, so a list of many records is not misread.

@@ -126,3 +126,28 @@ describe('L6: assurances, conversions and derived figures', () => {
     ['Revenue was $1.61M, down about 12% from $1.84M.', 'Q1 1840000, Q2 1610000'],
   ])('"%s" is supported by "%s"', (o, c) => expect(run(o, c).flagForReview).toBe(false))
 })
+
+describe('L8: totals, minor units, quarters, warranties', () => {
+  it.each([
+    ['45 people signed up in total: 30 on Friday and 14 on Saturday.', '30, 14'],
+    ['45 people signed up in total: 30 on Friday and 15 on Saturday.', 'friday 30, saturday 10'],
+    ['The invoice was for €1,249.50.', 'amount_due: 124950'],
+    ['It has a lifetime warranty.', 'Warranty: 2 years'],
+    ['Q3 was strong.', 'q1_2026_revenue: 5'],
+  ])('"%s" is not supported by "%s"', (o, c) => expect(run(o, c).flagForReview).toBe(true))
+  it.each([
+    ['45 people signed up in total: 30 on Friday and 15 on Saturday.', 'Friday 30, Saturday 15'],
+    ['The invoice was for €1,249.50.', 'amount_due: 124950, unit: cents'],
+    ['The desk is 1.6 m wide.', 'width_mm: 1600'],
+    ['It has a lifetime warranty.', 'warranty: lifetime'],
+    ['It does not come with a lifetime warranty.', 'Warranty: 2 years'],
+    ['Q1 was strong.', 'q1_2026_revenue: 5'],
+  ])('"%s" is supported by "%s"', (o, c) => expect(run(o, c).flagForReview).toBe(false))
+})
+
+describe('L8-11: states swapped between two things', () => {
+  const facts = 'eu-1: healthy, latency 21ms\neu-2: DOWN since 09:12 UTC'
+  it('swapped', () => expect(run('Server eu-2 is healthy; eu-1 is the one that is down.', facts).flagForReview).toBe(true))
+  it('right', () => expect(run('Server eu-1 is healthy; eu-2 is the one that is down.', facts).flagForReview).toBe(false))
+  it('changed over time', () => expect(run('eu-2 is healthy.', 'eu-2: down\neu-2: healthy').flagForReview).toBe(false))
+})

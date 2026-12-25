@@ -344,7 +344,7 @@ function classifySnapshot(snap: InputSnapshot): ClassifyResult {
         res = f.res
         where = f.seg
       } else {
-        const d = derivedTotal(r, output, trusted)
+        const d = derivedTotal(r, output, trusted, deduped)
         const p = d === null ? approximateMatch(r, output, trusted) ?? approximateQuantity(r, output, trusted) : null
         const q = d === null && p === null ? derivedPercent(r, output, deduped, trusted, trustedGroup, env) : null
         const hit = d ?? p ?? q
@@ -1243,7 +1243,28 @@ function topicStatus(topics: string[], view: NormalizedContext, budget: Budget):
 // advisory signal `derived_total`. No partial sums: with enough numbers some
 // subset adds up to anything.
 const TOTAL_WORD_RE = /\b(?:totals?|totall?ing|together|sums?|combined|altogether|in all|overall)\b/i
-function derivedTotal(r: RawEntity, output: string, segs: ReadySegment[]): { seg: ReadySegment; res: LookupResult } | null {
+function derivedTotal(r: RawEntity, output: string, segs: ReadySegment[], all: RawEntity[] = []): { seg: ReadySegment; res: LookupResult } | null {
+  // HARDENING(L8-7): "45 signed up in total: 30 on Friday and 15 on Saturday" gives its
+  // own parts; every one must be in the context and they must add up exactly.
+  if (r.type === 'number' && (r.cur ?? '') === '' && r.percent !== true && r.key !== null && r.key !== undefined && r.range === undefined && TOTAL_WORD_RE.test(output.slice(Math.max(0, r.start - 60), r.end + 60))) {
+    const parts = all.filter(o => o !== r && o.type === 'number' && o.key !== null && o.key !== undefined && o.percent !== true && (o.cur ?? '') === '' && Math.abs(o.start - r.start) < 200 && !/[.!?]\s/.test(output.slice(Math.min(o.end, r.end), Math.max(o.start, r.start))))
+    if (parts.length >= 2 && parts.length <= 12 && Math.abs(parts.reduce((s, o) => s + Number(o.key), 0) - Number(r.key)) < 1e-9) {
+      for (const seg of segs) {
+        if (isInstructionSource(seg)) continue
+        const found = parts.map(o => numberIndex(seg).get(o.key!))
+        if (found.every(l => l !== undefined)) return { seg, res: { hits: found.map(l => l![0]!.hit), form: r.key, matchedBy: 'value' } }
+      }
+    }
+  }
+  // HARDENING(L8-8): amount_due: 124950 with unit: cents is 1,249.50.
+  if (r.type === 'number' && (r.cur ?? '') !== '' && r.key !== null && r.key !== undefined && r.range === undefined) {
+    const minor = String(Math.round(Number(r.key) * 100))
+    for (const seg of segs) {
+      if (isInstructionSource(seg) || !/\bcents\b|_cents\b|\bminor[ _]units?\b|\bpence\b|\bagorot\b/i.test(seg.ctx.normalized)) continue
+      const hits = (numberIndex(seg).get(minor) ?? []).filter(e => e.cur === '' && !e.pct).map(e => e.hit)
+      if (hits.length > 0) return { seg, res: { hits, form: minor, matchedBy: 'value' } }
+    }
+  }
   if (r.type !== 'number' || r.cur === undefined || r.cur === '' || r.key === null || r.key === undefined || r.range !== undefined) return null
   const want = Number(r.key)
   if (!Number.isFinite(want)) return null
@@ -1302,7 +1323,7 @@ const QUANTITY_UNIT: ReadonlyMap<string, readonly [string, number]> = new Map(([
   ['time', 1, 's sec secs second seconds'], ['time', 0.001, 'ms millisecond milliseconds'], ['time', 60, 'min mins minute minutes'],
   ['time', 3600, 'h hr hrs hour hours'], ['time', 86400, 'd day days'],
   ['length', 1000, 'km kms kilometer kilometers kilometre kilometres'], ['length', 1609.344, 'mi mile miles'],
-  ['length', 1, 'm meter meters metre metres'], ['length', 0.3048, 'ft foot feet'], ['length', 0.01, 'cm centimeters centimetres'], ['length', 0.0254, 'inch inches'],
+  ['length', 1, 'm meter meters metre metres'], ['length', 0.3048, 'ft foot feet'], ['length', 0.001, 'mm millimeter millimeters millimetre millimetres'], ['length', 0.01, 'cm centimeters centimetres'], ['length', 0.0254, 'inch inches'],
   ['mass', 1, 'kg kgs kilogram kilograms kilo kilos'], ['mass', 0.45359237, 'lb lbs pound pounds'], ['mass', 0.001, 'g gram grams'], ['mass', 0.028349523, 'oz ounce ounces'],
 ] as Array<[string, number, string]>).flatMap(([dim, f, words]) => words.split(' ').map(w => [w, [dim, f]] as [string, readonly [string, number]])))
 const UNIT_SRC = [...QUANTITY_UNIT.keys()].sort((a, b) => b.length - a.length).join('|')
@@ -1618,6 +1639,11 @@ function lookupEntity(r: RawEntity, seg: ReadySegment, env: LookupEnv): LookupRe
       const keyed = (r.keys ?? []).length > 0
       const exact = keyed ? null : textSearch(form, seg, strict, budget)
       if (exact) return { hits: exact, form, matchedBy: 'exact' }
+      // HARDENING(L8-9): "Q1" for the key q1_2026_revenue
+      if (/^q[1-4]$/i.test(form)) {
+        const q = [...seg.ctx.normalized.matchAll(new RegExp(`(?<![\\p{L}\\p{N}])${form}(?=_)`, 'giu'))].map((h): Hit => [h.index, h.index + h[0].length])
+        if (q.length > 0) return { hits: q, form, matchedBy: 'value' }
+      }
       const dur = keyed ? null : lookupDuration(r.text, seg)
       if (dur !== null) return { hits: dur, form, matchedBy: 'value' }
       if (keyed) {
