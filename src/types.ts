@@ -109,6 +109,7 @@ export interface HallucinationSignal {
     | 'polarity_mismatch'
     | 'unit_unverified'
     | 'derived_total'
+    | 'approximate_match'
     | 'unverifiable_script'
     | 'low_lexical_overlap'
     | 'invalid_input'

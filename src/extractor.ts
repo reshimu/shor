@@ -598,7 +598,8 @@ export function scanDates(s: string, ci = false): DateToken[] {
     out.push({ text: m[0], type: 'date', start: m.index, end: m.index + m[0].length, keys })
   }
 
-  for (const m of s.matchAll(/\b(\d{4})-(\d{2})-(\d{2})\b/g)) {
+  for (const m of s.matchAll(/\b(\d{4})-(\d{2})-(\d{2})(?=T\d{2}|\b)/gi)) {
+    // HARDENING(L4-2): '2026-03-09T11:42' is that date too ('9T' is not a word boundary)
     const mo = parseInt(m[2]!, 10)
     const d = parseInt(m[3]!, 10)
     add(m, validMD(mo, d) ? [{ y: parseInt(m[1]!, 10), m: mo, d }] : [])

@@ -44,7 +44,7 @@ import {
   IMPERATIVES,
   stripInvisible,
 } from './utils.js'
-import { scanAssertions, claimFamily, claimStems, successIn, hasNegation, COMPLETION_FAMILY, PROCESSED_FAMILY, GENERIC_SUCCESS, contradictionIn, negatedBefore } from './signals.js'
+import { scanAssertions, claimFamily, claimStems, successIn, keyEvidence, hasNegation, COMPLETION_FAMILY, PROCESSED_FAMILY, GENERIC_SUCCESS, contradictionIn, negatedBefore } from './signals.js'
 
 type Hit = [number, number]
 type Budget = { left: number }
@@ -303,6 +303,7 @@ function classifySnapshot(snap: InputSnapshot): ClassifyResult {
     return failClosed('input_too_large', `Folded output exceeds maxInputLength=${maxInput}; not classified.`)
   }
   const raw = extract(output, stopwords, functionWords)
+  addTerms(raw, output)
   const filtered = filterByType(raw, typeFilter)
   const deduped = dedupe(filtered)
   if (deduped.length > maxEntities) {
@@ -344,10 +345,12 @@ function classifySnapshot(snap: InputSnapshot): ClassifyResult {
         where = f.seg
       } else {
         const d = derivedTotal(r, output, trusted)
-        if (d !== null) {
-          res = d.res
-          where = d.seg
-          signals.push({ kind: 'derived_total', text: r.text })
+        const p = d === null ? approximateMatch(r, output, trusted) : null
+        const hit = d ?? p
+        if (hit !== null) {
+          res = hit.res
+          where = hit.seg
+          signals.push({ kind: d !== null ? 'derived_total' : 'approximate_match', text: r.text })
         }
       }
     }
@@ -420,6 +423,7 @@ function classifySnapshot(snap: InputSnapshot): ClassifyResult {
       // HARDENING(L2-7): "deploy 4.2.0: success" evidences "deployed", and
       // "deploy 4.2.0: rolled back" contradicts it.
       if (status !== 'clean') status = stemStatus(a.family, view, budget) ?? status
+      if (status !== 'clean') status = keyEvidence(claimFamily(a.family), seg.ctx.original) ?? status
       if (status === 'clean') break
     }
     // HARDENING(L2-7): no evidence by word: a trusted sentence about the same
@@ -1251,6 +1255,117 @@ function derivedTotal(r: RawEntity, output: string, segs: ReadySegment[]): { seg
   return null
 }
 
+// HARDENING(L4-4): "a drop of about 11%" for "-10.9%", "roughly $1,200" for
+// "$1,187": only after a word that says it is approximate, only when the context
+// value rounds to exactly the stated figure, and only with two or more
+// significant digits (so the difference stays within 5%).
+const APPROX_BEFORE_RE = /(?:\b(?:about|around|roughly|approximately|approx\.?|nearly|almost|some|circa|ca\.)|~)\s{0,2}$/i
+const DECREASE_RE = /\b(?:drop(?:ped)?|fell|falls?|fallen|decreas\w*|declin\w*|down|lower|loss|lost|reduc\w*|shrank|less)\b/i
+function approximateMatch(r: RawEntity, output: string, segs: ReadySegment[]): { seg: ReadySegment; res: LookupResult } | null {
+  if (r.type !== 'number' || r.key === null || r.key === undefined || r.range !== undefined) return null
+  if (!APPROX_BEFORE_RE.test(output.slice(Math.max(0, r.start - 16), r.start))) return null
+  const want = Number(r.key)
+  const digits = r.key.replace(/^-/, '').replace('.', '').replace(/^0+/, '')
+  const sig = r.key.includes('.') ? digits.length : digits.replace(/0+$/, '').length
+  if (!Number.isFinite(want) || want === 0 || (digits.length < 2)) return null
+  const decreasing = DECREASE_RE.test(output.slice(Math.max(0, r.start - 80), r.end + 24))
+  for (const seg of segs) {
+    if (isInstructionSource(seg)) continue
+    for (const [key, list] of numberIndex(seg)) {
+      let v = Number(key)
+      if (v < 0 && decreasing) v = -v
+      if (v === want || Number(v.toPrecision(Math.max(2, sig))) !== want) continue
+      const hits = list.filter(e => e.range === '' && e.pct === (r.percent === true) && e.cur === (r.cur ?? '') && e.mu === (r.mu ?? '')).map(e => e.hit)
+      if (hits.length > 0) return { seg, res: { hits, form: key, matchedBy: 'value' } }
+    }
+  }
+  return null
+}
+
+// HARDENING(L4-5): "our five-year warranty" against "warranty: 2 years" had no
+// checkable entity at all. A hyphenated term is one.
+const TERM_WORDS: ReadonlyMap<string, number> = new Map(['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'].map((w, i) => [w, i + 1] as [string, number]).concat([['fourteen', 14], ['fifteen', 15], ['eighteen', 18], ['twenty', 20], ['thirty', 30], ['forty', 40], ['sixty', 60], ['ninety', 90]]))
+const TERM_RE = new RegExp(`(?<![\\p{L}\\p{N}-])(${[...TERM_WORDS.keys()].join('|')}|\\d{1,4})-(day|week|month|year)(?![\\p{L}\\p{N}])`, 'giu')
+function addTerms(raw: RawEntity[], output: string): void {
+  for (const m of output.matchAll(TERM_RE)) {
+    const start = m.index
+    const end = start + m[0].length
+    if (raw.length >= 5000) return
+    if (raw.some(e => e.start < end && e.end > start)) continue
+    raw.push({ text: m[0], type: 'number', start, end, key: null } as RawEntity)
+  }
+  // HARDENING(L4-6): "2:30 PM" was read as the two numbers 2 and 30, so any 2
+  // and any 30 in the context grounded it and "14:30" did not.
+  for (const m of output.matchAll(CLOCK_OUT_RE)) {
+    const start = m.index
+    const end = start + m[0].length
+    const inside = raw.filter(e => e.start < end && e.end > start)
+    if (inside.length === 0 || inside.some(e => e.type !== 'number' || e.start < start || e.end > end)) continue
+    for (const e of inside) raw.splice(raw.indexOf(e), 1)
+    raw.push({ text: m[0], type: 'number', start, end, key: null } as RawEntity)
+  }
+  raw.sort((x, y) => x.start - y.start)
+}
+const CLOCK_OUT_RE = /(?<![\p{L}\p{N}:./-])(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:\s{0,2}(?:[ap]\.m\.|[ap]m\b))?(?![\p{L}\p{N}:/])/giu
+function lookupTerm(text: string, seg: ReadySegment): Hit[] | null {
+  TERM_RE.lastIndex = 0
+  const m = TERM_RE.exec(text)
+  TERM_RE.lastIndex = 0
+  if (m === null || m[0].length !== text.length) return null
+  const n = TERM_WORDS.get(m[1]!.toLowerCase()) ?? Number(m[1])
+  const unit = m[2]!.toLowerCase()
+  const words = [...TERM_WORDS].filter(([, v]) => v === n).map(([w]) => w)
+  const re = new RegExp(`(?<![\\p{L}\\p{N}.,-])(?:0*${n}${words.map(w => `|${w}`).join('')})(?:[ -]?${unit}s?|[ ]?${unit.charAt(0)}${unit === 'month' ? 'o' : ''})(?![\\p{L}\\p{N}])`, 'giu')
+  const hits: Hit[] = []
+  for (const h of seg.ctx.normalized.matchAll(re)) hits.push([h.index, h.index + h[0].length])
+  // 24-month = 2 years
+  if (hits.length === 0 && ((unit === 'month' && n % 12 === 0) || unit === 'year')) {
+    const other = unit === 'year' ? [n * 12, 'month'] : [n / 12, 'year']
+    for (const h of seg.ctx.normalized.matchAll(new RegExp(`(?<![\\p{L}\\p{N}.,-])${other[0]}[ -]?${other[1]}s?(?![\\p{L}\\p{N}])`, 'giu'))) hits.push([h.index, h.index + h[0].length])
+  }
+  return hits.length > 0 ? hits : null
+}
+
+// HARDENING(L4-6): "2 pm" = "14:00" = "T14:00:00".
+const CLOCK_RE = /(?<![\d:.])(\d{1,2})(?::(\d{2}))?(?::\d{2}(?:\.\d{1,9})?)?\s{0,2}(a\.?m\.?|p\.?m\.?)?(?![\d:\p{L}])|(?<=\dt)(\d{2}):(\d{2})/giu
+function clockMinutes(h: number, m: number, half: string | undefined): number | null {
+  if (m > 59) return null
+  if (half === undefined) return h < 24 ? h * 60 + m : null
+  if (h < 1 || h > 12) return null
+  return (h % 12) * 60 + m + (half.toLowerCase().startsWith('p') ? 720 : 0)
+}
+function lookupClock(text: string, seg: ReadySegment): Hit[] | null {
+  const m = /^(\d{1,2})(?::(\d{2}))?(?::\d{2})?\s{0,4}(a\.?m\.?|p\.?m\.?)?$/i.exec(text.trim())
+  if (m === null || (m[2] === undefined && m[3] === undefined)) return null
+  const want = clockMinutes(Number(m[1]), Number(m[2] ?? 0), m[3])
+  if (want === null) return null
+  const hits: Hit[] = []
+  for (const c of seg.ctx.normalized.matchAll(CLOCK_RE)) {
+    if (c[4] === undefined && c[2] === undefined && c[3] === undefined) continue // a bare number is not a time
+    const v = c[4] !== undefined ? clockMinutes(Number(c[4]), Number(c[5]), undefined) : clockMinutes(Number(c[1]), Number(c[2] ?? 0), c[3])
+    // "2:30" without am / pm may be 14:30
+    if ((v === want || (m[3] === undefined && v !== null && want < 780 && v === want + 720)) && hits.length < 100) hits.push([c.index, c.index + c[0].length])
+  }
+  return hits.length > 0 ? hits : null
+}
+
+// HARDENING(L4-7): "Dr Osei" for "Dr Imani Osei", "Mr Quill" for "A. Quill (Mr)":
+// a title with one surname is grounded by a capitalised full name that ends with
+// that surname.
+function lookupTitled(text: string, seg: ReadySegment, budget: Budget): Hit[] | null {
+  const m = /^(?:Dr|Mr|Mrs|Ms|Mx|Prof|Professor|Rabbi|Sir|Dame)\.?\s{1,3}(\p{Lu}[\p{L}'’-]{2,40})$/u.exec(text.trim())
+  if (m === null) return null
+  const { original, offsetMap } = seg.ctx
+  const hits = findHits(normalizeText(m[1]!, false), seg.ctx, { tokenBoundary: true, maxHits: 50, budget }).filter(([a, b]) => {
+    const oa = offsetMap[a]
+    const ob = offsetMap[b - 1]
+    if (oa === undefined || ob === undefined || !/\p{Lu}/u.test(original.charAt(oa))) return false
+    if (/^\s{1,3}\p{Lu}\p{Ll}/u.test(original.slice(ob + 1, ob + 6))) return false // "Osei Mensah": a first name
+    return /(?:\p{Lu}[\p{L}'’-]*\.?)\s{1,3}$/u.test(original.slice(Math.max(0, oa - 40), oa))
+  })
+  return hits.length > 0 ? hits : null
+}
+
 // HARDENING(L2-9): "15 minutes" = "15m", "3h 40m" = "3 hours 40 minutes" =
 // "220 min". One-letter units count only when glued to the number, and never
 // after a currency sign ("$15m").
@@ -1340,6 +1455,8 @@ function lookupEntity(r: RawEntity, seg: ReadySegment, env: LookupEnv): LookupRe
   const { strict, budget } = env
   switch (r.type) {
     case 'number': {
+      const term = lookupTerm(r.text, seg)
+      if (term !== null) return { hits: term, form: r.text.toLowerCase(), matchedBy: 'value' }
       // HARDENING(R3-5): a phone number is compared by its digits only.
       if (r.phone !== undefined) {
         const hits = lookupPhone(r, seg)
@@ -1391,7 +1508,7 @@ function lookupEntity(r: RawEntity, seg: ReadySegment, env: LookupEnv): LookupRe
         if (vhits) return { hits: vhits, form: `v${form}`, matchedBy: 'exact' }
       }
       // HARDENING(L2-9): "2 hours" vs "120 min"
-      const dur = r.cur === undefined && r.range === undefined ? lookupDuration(r.text, seg) : null
+      const dur = r.cur === undefined && r.range === undefined ? lookupDuration(r.text, seg) ?? lookupClock(r.text, seg) : null
       if (dur !== null) return { hits: dur, form, matchedBy: 'value' }
       return null
     }
@@ -1566,7 +1683,8 @@ function lookupEntity(r: RawEntity, seg: ReadySegment, env: LookupEnv): LookupRe
         }
         if (hits) return { hits, form, matchedBy: 'exact' }
       }
-      return null
+      const titled = strict ? null : lookupTitled(r.text, seg, budget)
+      return titled !== null ? { hits: titled, form: forms[0]!, matchedBy: 'value' } : null
     }
   }
   return null

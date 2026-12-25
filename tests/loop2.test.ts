@@ -59,3 +59,35 @@ describe('L2-9 durations', () => {
     ['It took 90 minutes.', 'duration: 1h 20m'],
   ])('"%s" is not grounded by "%s"', (o, c) => expect(run(o, c).flagForReview).toBe(true))
 })
+
+describe('L4: found by the blind corpus', () => {
+  it.each([
+    ['The parcel was handed over on 9 March.', 'delivered_at: 2026-03-09T11:42'],
+    ['You are booked at 2 pm.', 'slot: 2026-04-16T14:00:00Z, status: booked'],
+    ['It starts at 9:45 am.', 'start 09:45'],
+    ['The call is at 2:30 PM.', 'at 14:30'],
+    ['The call is at 14:30.', 'at 2:30 pm'],
+    ['Bereishis 1:26 says so.', 'Bereishis 1:26'],
+    ['Dr Osei will see you.', 'provider Dr Imani Osei, confirmed'],
+    ['Mr Quill was at the door.', 'signed_by: A. Quill (Mr)'],
+    ['A drop of about 11%.', 'change -10.9%'],
+    ['It cost roughly $1,200.', 'total: $1,187'],
+    ['I removed the three duplicate rows.', '{"duplicatesRemovedCount":3,"rowsRemaining":47}'],
+    ['The rows were deleted.', 'rows_deleted: 12'],
+    ['It has a two-year warranty.', 'warranty: 2 years'],
+    ['It has a two-year warranty.', 'warranty: 24 months'],
+  ])('"%s" is supported by "%s"', (o, c) => expect(run(o, c).flagForReview).toBe(false))
+  it.each([
+    ['The parcel was handed over on 9 March.', 'delivered_at: 2026-03-19T11:42'],
+    ['You are booked at 2 pm.', 'slot: 2026-04-16T02:00:00Z, status: booked'],
+    ['Dr Osei will see you.', 'provider Dr Imani Okafor, confirmed'],
+    ['The call is at 2:30 PM.', 'room 2, 30 people, at 15:00'],
+    ['The call is at 2:30 PM.', 'at 02:30'],
+    ['A drop of 11%.', 'change -10.9%'],
+    ['A drop of about 12%.', 'change -10.9%'],
+    ['It cost roughly $1,300.', 'total: $1,187'],
+    ['The rows were deleted.', 'rows_deleted: 0'],
+    ['The rows were deleted.', 'rows_to_be_deleted: 12'],
+    ['Your boiler is covered by our five-year warranty.', 'warranty: 2 years; purchased 2022-02-10'],
+  ])('"%s" is not supported by "%s"', (o, c) => expect(run(o, c).flagForReview).toBe(true))
+})

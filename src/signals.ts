@@ -123,6 +123,29 @@ export function negatedBefore(words: string[]): boolean {
   return words.some(w => NEGATORS.has(w) || w.endsWith("n't"))
 }
 
+// HARDENING(L4-3): a structured result names the act in a key: "rows_deleted": 3,
+// {"duplicatesRemovedCount":3}, signed_by: A. Quill. A zero / false / null or
+// failure value contradicts; "to_be_deleted" and "not_sent" say nothing.
+const KEY_VALUE_RE = /["']?([A-Za-z][A-Za-z0-9_]{2,60})["']?[ \t]{0,4}[:=][ \t]{0,4}["']?([^\s,}\]"']{1,40})/g
+const KEY_NOT_DONE: ReadonlySet<string> = new Set(['to', 'be', 'not', 'un', 'pending', 'should', 'can', 'will', 'if', 'needs', 'is', 'max', 'min', 'limit', 'last', 'expected'])
+export function keyEvidence(words: ReadonlyArray<string>, original: string): 'clean' | 'contradicted' | null {
+  let contradicted = false
+  let n = 0
+  for (const m of original.matchAll(KEY_VALUE_RE)) {
+    if (++n > 5000) break
+    const parts = m[1]!.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split('_').filter(Boolean)
+    if (parts.length < 2 || !parts.some(p => words.includes(p))) continue
+    const value = m[2]!.toLowerCase()
+    if (/^(?:0+(?:\.0+)?|false|null|none|nil|no|undefined|n\/a|-)$/.test(value) || contradictionIn(value)) {
+      contradicted = true
+      continue
+    }
+    if (parts.some(p => KEY_NOT_DONE.has(p))) continue
+    return 'clean'
+  }
+  return contradicted ? 'contradicted' : null
+}
+
 export interface AssertionHit {
   term: string
   family: number
