@@ -110,6 +110,8 @@ export interface HallucinationSignal {
     | 'unit_unverified'
     | 'derived_total'
     | 'approximate_match'
+    /** HARDENING(L6-11): a percentage worked out from two supported figures in the same sentence (advisory). */
+    | 'derived_percent'
     | 'unverifiable_script'
     | 'low_lexical_overlap'
     | 'invalid_input'

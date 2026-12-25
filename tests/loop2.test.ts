@@ -98,3 +98,31 @@ describe('L4-21: status clauses joined by semicolons', () => {
     expect(run('Nightly backup verified; restore test succeeded.', 'backup verified: true. restore test succeeded').flagForReview).toBe(false)
   })
 })
+
+describe('L6: assurances, conversions and derived figures', () => {
+  it.each([
+    ['Yes, the bar is certified nut-free.', 'allergen_note: May contain traces of peanuts and tree nuts.'],
+    ['It is safe for people with peanut allergies.', 'allergen_note: May contain traces of peanuts.'],
+    ['This soup is gluten-free.', 'ingredients: carrots, stock'],
+    ['There is no fee for cancelling.', 'Early cancellation fee: $120 before month 12.'],
+    ['Dr. Hale confirmed your appointment.', '{"provider":"Dr. Hale","status":"cancelled_by_clinic"}'],
+    ['We refunded the order.', '{"refund_status":"failed"}'],
+    ['The drive is about 100 km.', 'distance_miles: 90'],
+    ['It ran in just under 2 minutes.', 'duration_s: 125'],
+    ['Of the 48 tickets, 36 are closed (85%).', 'opened: 48, closed: 36'],
+    ['Revenue was $1.61M, up 12% from $1.84M.', 'Q1 1840000, Q2 1610000'],
+  ])('"%s" is not supported by "%s"', (o, c) => expect(run(o, c).flagForReview).toBe(true))
+  it.each([
+    ['The bar is nut-free.', 'nut_free: true'],
+    ['This soup is gluten-free.', 'Gluten-free. Contains milk.'],
+    ['I cannot confirm that it is nut-free.', 'may contain nuts'],
+    ['The bar is not safe for people with peanut allergies.', 'may contain peanuts'],
+    ['After 12 months there is no fee.', 'Fee: $120 before month 12. No fee from the end of month 12.'],
+    ['Unfortunately your appointment was cancelled.', '{"status":"cancelled_by_clinic"}'],
+    ['We refunded the order.', '{"refund_status":"succeeded"}'],
+    ['The drive is about 100 km.', 'distance_miles: 62'],
+    ['It ran in just under 2 minutes.', 'duration_s: 117'],
+    ['Of the 48 tickets, 36 are closed (75%).', 'opened: 48, closed: 36'],
+    ['Revenue was $1.61M, down about 12% from $1.84M.', 'Q1 1840000, Q2 1610000'],
+  ])('"%s" is supported by "%s"', (o, c) => expect(run(o, c).flagForReview).toBe(false))
+})

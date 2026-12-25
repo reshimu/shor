@@ -44,7 +44,7 @@ import {
   IMPERATIVES,
   stripInvisible,
 } from './utils.js'
-import { scanAssertions, claimFamily, claimStems, successIn, keyEvidence, hasNegation, COMPLETION_FAMILY, PROCESSED_FAMILY, GENERIC_SUCCESS, contradictionIn, negatedBefore } from './signals.js'
+import { scanAssertions, claimFamily, claimStems, successIn, keyEvidence, scanAssurances, hasNegation, COMPLETION_FAMILY, PROCESSED_FAMILY, GENERIC_SUCCESS, contradictionIn, negatedBefore } from './signals.js'
 
 type Hit = [number, number]
 type Budget = { left: number }
@@ -345,12 +345,13 @@ function classifySnapshot(snap: InputSnapshot): ClassifyResult {
         where = f.seg
       } else {
         const d = derivedTotal(r, output, trusted)
-        const p = d === null ? approximateMatch(r, output, trusted) : null
-        const hit = d ?? p
+        const p = d === null ? approximateMatch(r, output, trusted) ?? approximateQuantity(r, output, trusted) : null
+        const q = d === null && p === null ? derivedPercent(r, output, deduped, trusted, trustedGroup, env) : null
+        const hit = d ?? p ?? q
         if (hit !== null) {
           res = hit.res
           where = hit.seg
-          signals.push({ kind: d !== null ? 'derived_total' : 'approximate_match', text: r.text })
+          signals.push({ kind: d !== null ? 'derived_total' : p !== null ? 'approximate_match' : 'derived_percent', text: r.text })
         }
       }
     }
@@ -423,7 +424,7 @@ function classifySnapshot(snap: InputSnapshot): ClassifyResult {
       // HARDENING(L2-7): "deploy 4.2.0: success" evidences "deployed", and
       // "deploy 4.2.0: rolled back" contradicts it.
       if (status !== 'clean') status = stemStatus(a.family, view, budget) ?? status
-      if (status !== 'clean') status = keyEvidence(claimFamily(a.family), seg.ctx.original) ?? status
+      if (status !== 'clean') status = keyEvidence(claimFamily(a.family), seg.ctx.original, claimStems(a.family)) ?? status
       if (status === 'clean') break
     }
     // HARDENING(L2-7): no evidence by word: a trusted sentence about the same
@@ -447,6 +448,17 @@ function classifySnapshot(snap: InputSnapshot): ClassifyResult {
         signals.push({ kind: 'contradicted_claim', text: a.term })
       } else signals.push({ kind: 'unsupported_assertion', text: a.term })
     }
+  }
+
+  // HARDENING(L6-12): "certified nut-free", "no cancellation fee", "your appointment
+  // is confirmed" carry no number or name to check, and are the statements people act on.
+  const facts = trusted.filter(seg => !isInstructionSource(seg)).map(seg => seg.ctx.original)
+  for (const a of scanAssurances(output, facts)) {
+    assertionSignals.push(a.term)
+    if (a.contradicted) {
+      contradictedClaims++
+      signals.push({ kind: 'contradicted_claim', text: a.term })
+    } else signals.push({ kind: 'unsupported_assertion', text: a.term })
   }
 
   // HARDENING(F03): prose in scripts without capital letters cannot be
@@ -1275,8 +1287,93 @@ function approximateMatch(r: RawEntity, output: string, segs: ReadySegment[]): {
       let v = Number(key)
       if (v < 0 && decreasing) v = -v
       if (v === want || Number(v.toPrecision(Math.max(2, sig))) !== want) continue
-      const hits = list.filter(e => e.range === '' && e.pct === (r.percent === true) && e.cur === (r.cur ?? '') && e.mu === (r.mu ?? '')).map(e => e.hit)
+      const hits = list.filter(e => e.range === '' && e.pct === (r.percent === true) && (e.cur === (r.cur ?? '') || e.cur === '') && e.mu === (r.mu ?? '')).map(e => e.hit)
       if (hits.length > 0) return { seg, res: { hits, form: key, matchedBy: 'value' } }
+    }
+  }
+  return null
+}
+
+// HARDENING(L6-10): "about 100 km" for distance_miles: 62, "just under 2 minutes"
+// for duration_s: 117. The stated figure must be within 5% after a word that says it
+// is approximate (on the stated side for "just under" / "just over"), or within 1%
+// when only the unit changed.
+const QUANTITY_UNIT: ReadonlyMap<string, readonly [string, number]> = new Map(([
+  ['time', 1, 's sec secs second seconds'], ['time', 0.001, 'ms millisecond milliseconds'], ['time', 60, 'min mins minute minutes'],
+  ['time', 3600, 'h hr hrs hour hours'], ['time', 86400, 'd day days'],
+  ['length', 1000, 'km kms kilometer kilometers kilometre kilometres'], ['length', 1609.344, 'mi mile miles'],
+  ['length', 1, 'm meter meters metre metres'], ['length', 0.3048, 'ft foot feet'], ['length', 0.01, 'cm centimeters centimetres'], ['length', 0.0254, 'inch inches'],
+  ['mass', 1, 'kg kgs kilogram kilograms kilo kilos'], ['mass', 0.45359237, 'lb lbs pound pounds'], ['mass', 0.001, 'g gram grams'], ['mass', 0.028349523, 'oz ounce ounces'],
+] as Array<[string, number, string]>).flatMap(([dim, f, words]) => words.split(' ').map(w => [w, [dim, f]] as [string, readonly [string, number]])))
+const UNIT_SRC = [...QUANTITY_UNIT.keys()].sort((a, b) => b.length - a.length).join('|')
+const QUANTITY_RE = new RegExp(`(?<![\\p{L}\\p{N}$€£¥.,-])(\\d{1,9}(?:,\\d{3})*(?:\\.\\d{1,4})?)[ -]?(${UNIT_SRC})(?![\\p{L}\\p{N}])`, 'giu')
+const KEYED_QUANTITY_RE = new RegExp(`_(${UNIT_SRC})["']?[ \\t]{0,4}[:=][ \\t]{0,4}["']?(\\d{1,9}(?:\\.\\d{1,4})?)(?![\\p{L}\\p{N}.,]?\\d)`, 'giu')
+const NEAR_BEFORE_RE = /\b(just |slightly |a little |a bit )?(under|over|below|above|less than|more than)\s{0,2}$/i
+function approximateQuantity(r: RawEntity, output: string, segs: ReadySegment[]): { seg: ReadySegment; res: LookupResult } | null {
+  if (r.cur !== undefined && r.cur !== '') return null
+  if ((r.type !== 'number' && r.type !== 'date') || r.range !== undefined) return null
+  const m = /^(\d[\d,]{0,11}(?:\.\d{1,4})?)[ -]?(\p{L}{1,12})$/u.exec(r.text.trim())
+  const unit = m === null ? undefined : QUANTITY_UNIT.get(m[2]!.toLowerCase())
+  if (m === null || unit === undefined) return null
+  const want = Number(m[1]!.replace(/,/g, '')) * unit[1]
+  if (!(want > 0)) return null
+  const before = output.slice(Math.max(0, r.start - 24), r.start)
+  const near = NEAR_BEFORE_RE.exec(before)
+  const side = near === null || near[1] === undefined ? 0 : /under|below|less/i.test(near[2]!) ? -1 : 1
+  const slack = side !== 0 || APPROX_BEFORE_RE.test(before) ? 0.05 : near !== null ? 0 : 0.01
+  if (slack === 0) return null // "under 2 minutes" is a bound, not a figure
+  for (const seg of segs) {
+    if (isInstructionSource(seg)) continue
+    const hay = seg.ctx.normalized
+    const hits: Hit[] = []
+    const take = (num: string, word: string, at: number, len: number): void => {
+      const u = QUANTITY_UNIT.get(word.toLowerCase())
+      if (u === undefined || u[0] !== unit[0] || hits.length >= 50) return
+      const v = Number(num.replace(/,/g, '')) * u[1]
+      if (Math.abs(v - want) > want * slack || (side < 0 && v > want) || (side > 0 && v < want)) return
+      hits.push([at, at + len])
+    }
+    for (const h of hay.matchAll(QUANTITY_RE)) take(h[1]!, h[2]!, h.index, h[0].length)
+    for (const h of hay.matchAll(KEYED_QUANTITY_RE)) take(h[2]!, h[1]!, h.index, h[0].length)
+    if (hits.length > 0) return { seg, res: { hits, form: r.text, matchedBy: 'value' } }
+  }
+  return null
+}
+
+// HARDENING(L6-11): "Of the 48 tickets, 36 are closed (75%)" and "$1.6M, down about
+// 12% from $1.84M" state a percentage of two figures that the same sentence gives and
+// the context supports. Anything looser would let some pair of numbers fit.
+function derivedPercent(
+  r: RawEntity, output: string, all: RawEntity[], segs: ReadySegment[], group: Parameters<typeof findInSegments>[2], env: Parameters<typeof findInSegments>[3],
+): { seg: ReadySegment; res: LookupResult } | null {
+  if (r.type !== 'number' || r.percent !== true || r.key === null || r.key === undefined || r.range !== undefined) return null
+  const want = Math.abs(Number(r.key))
+  if (!Number.isFinite(want)) return null
+  const decimals = (r.key.split('.')[1] ?? '').length
+  const slack = APPROX_BEFORE_RE.test(output.slice(Math.max(0, r.start - 16), r.start)) ? Math.max(1, want * 0.05) : 0.5 / 10 ** decimals + 1e-9
+  const near = all
+    .filter(o => o !== r && o.type === 'number' && o.percent !== true && o.key !== null && o.key !== undefined && o.obfuscated !== true && Math.abs(o.start - r.start) < 200)
+    .filter(o => !/[.!?]\s/.test(output.slice(Math.min(o.end, r.end), Math.max(o.start, r.start))))
+    .slice(0, 8)
+  const value = (o: RawEntity): { v: number; seg: ReadySegment; hits: Hit[] } | null => {
+    const f = findInSegments(o, segs, group, env) ?? approximateMatch(o, output, segs)
+    if (f === null || isInstructionSource(f.seg)) return null
+    const v = Number('matchedBy' in f.res && /^-?\d+(?:\.\d+)?$/.test(f.res.form) ? f.res.form : o.key)
+    return Number.isFinite(v) && v !== 0 ? { v: Math.abs(v), seg: f.seg, hits: f.res.hits } : null
+  }
+  const vals = near.map(o => ({ o, f: value(o) })).filter(x => x.f !== null) as Array<{ o: RawEntity; f: { v: number; seg: ReadySegment; hits: Hit[] } }>
+  const around = output.slice(Math.max(0, r.start - 60), r.end + 60)
+  const down = DECREASE_RE.test(around)
+  const up = /\b(?:up|rose|risen|grew|grown|gain\w*|increas\w*|higher|more|growth)\b/i.test(around)
+  for (const base of vals) {
+    const isFrom = /\bfrom\s{1,3}(?:(?:about|around|roughly)\s)?$/i.test(output.slice(Math.max(0, base.o.start - 20), base.o.start))
+    for (const part of vals) {
+      if (part === base || part.f.seg !== base.f.seg) continue
+      const a = part.f.v
+      const b = base.f.v
+      const share = !isFrom && !up && !down && a <= b && Math.abs((a / b) * 100 - want) <= slack
+      const change = isFrom && ((down && !up && a < b) || (up && !down && a > b)) && Math.abs((Math.abs(a - b) / b) * 100 - want) <= slack
+      if (share || change) return { seg: base.f.seg, res: { hits: [...part.f.hits, ...base.f.hits].slice(0, 50), form: r.key, matchedBy: 'value' } }
     }
   }
   return null

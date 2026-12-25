@@ -128,14 +128,21 @@ export function negatedBefore(words: string[]): boolean {
 // failure value contradicts; "to_be_deleted" and "not_sent" say nothing.
 const KEY_VALUE_RE = /["']?([A-Za-z][A-Za-z0-9_]{2,60})["']?[ \t]{0,4}[:=][ \t]{0,4}["']?([^\s,}\]"']{1,40})/g
 const KEY_NOT_DONE: ReadonlySet<string> = new Set(['to', 'be', 'not', 'un', 'pending', 'should', 'can', 'will', 'if', 'needs', 'is', 'max', 'min', 'limit', 'last', 'expected'])
-export function keyEvidence(words: ReadonlyArray<string>, original: string): 'clean' | 'contradicted' | null {
+export function keyEvidence(words: ReadonlyArray<string>, original: string, stems: ReadonlyArray<string> = []): 'clean' | 'contradicted' | null {
   let contradicted = false
   let n = 0
   for (const m of original.matchAll(KEY_VALUE_RE)) {
     if (++n > 5000) break
     const parts = m[1]!.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split('_').filter(Boolean)
-    if (parts.length < 2 || !parts.some(p => words.includes(p))) continue
     const value = m[2]!.toLowerCase()
+    // HARDENING(L6-13): refund_status: succeeded; status: cancelled_by_clinic
+    if (/^(?:status|state|result|outcome)$/.test(parts[parts.length - 1] ?? '') && value.split(/[_-]/).some(p => words.includes(p)) && !value.split(/[_-]/).some(p => KEY_NOT_DONE.has(p))) return 'clean'
+    if (stems.length > 0 && parts.length >= 2 && /^(?:status|state|result|outcome)$/.test(parts[parts.length - 1]!) && parts.some(p => stems.includes(p))) {
+      if (successIn(value)) return 'clean'
+      if (contradictionIn(value)) contradicted = true
+      continue
+    }
+    if (parts.length < 2 || !parts.some(p => words.includes(p))) continue
     if (/^(?:0+(?:\.0+)?|false|null|none|nil|no|undefined|n\/a|-)$/.test(value) || contradictionIn(value)) {
       contradicted = true
       continue
@@ -219,4 +226,69 @@ const NEGATION_RE = /\b(?:not|no|never|none|cannot|without|neither|nor|refus\w{0
 
 export function hasNegation(text: string): boolean {
   return NEGATION_RE.test(text)
+}
+
+// HARDENING(L6-12): assurances. Each is a statement with nothing to look up by value,
+// checked against what the trusted text says about the same subject.
+const ALLERGEN = 'nuts?|peanuts?|tree[ -]nuts?|gluten|wheat|dairy|milk|lactose|eggs?|soy|soya|sesame|shellfish|fish|seafood|mustard|celery|lupin|sulphites?|sulfites?|latex|alcohol|sugar|allergens?'
+const FREE_OF_RE = new RegExp(`\\b(${ALLERGEN})[ -]free\\b|\\bfree (?:of|from) (?:any |all )?(${ALLERGEN})\\b|\\b(?:contains?|has|have|includes?|with) no (${ALLERGEN})\\b|\\b(?:does|do)(?: not|n['’]t) (?:contain|include|have) (?:any )?(${ALLERGEN})\\b`, 'giu')
+const SAFE_FOR_ALLERGY_RE = new RegExp(`\\b(?:safe|suitable|fine|ok(?:ay)?) (?:for|to eat)\\b[^.!?\\n]{0,80}\\b(?:(${ALLERGEN}) )?(?:allerg(?:y|ies|ic)|intoleran(?:t|ce)|c(?:o)?eliacs?)\\b(?: to (${ALLERGEN}))?`, 'giu')
+const NOT_ASSURED = /\b(?:not|n['’]t|never|cannot|unsure|unclear|whether|if|may|might|no guarantee)\b/i
+const NO_FEE_RE = /\b(?:no|without(?: any| a)?|zero)\s+(?:\w+\s+){0,2}(fees?|charges?|penalt(?:y|ies)|costs?)\b|\b(?:free of charge|free to cancel|at no (?:extra |additional )?(?:cost|charge))\b/giu
+const FEE_STATED_RE = /\b(?:fees?|charges?|penalt(?:y|ies)|costs?)\b[^.\n]{0,40}?(?:[$€£₪¥]\s?|\b(?:usd|eur|gbp|ils)\s?)?(\d[\d,]*(?:\.\d+)?)/giu
+const BOOKING_RE = /\b(appointment|booking|reservation|order|delivery|flight|meeting|session|subscription|policy|membership|payment)\b/iu
+const GOING_AHEAD_RE = /\b(?:confirmed|confirms|booked|scheduled|on track|on its way|all set|active|is set for|goes ahead|going ahead|see you|look(?:ing)? forward)\b/iu
+const CALLED_OFF = /^(?:cancel|reject|declin|void|expired?|refus|denied|terminat|failed|no_?show|unconfirmed)/i
+
+const sentencesOf = (text: string): string[] => splitSentencesOriginal(text).map(([a, b]) => text.slice(a, b))
+const singular = (w: string): string => w.toLowerCase().replace(/s$/, '').replace(/^tree[ -]nut$/, 'nut')
+
+export interface AssuranceHit {
+  term: string
+  contradicted: boolean
+}
+
+function freeOf(subject: string, facts: string[]): 'clean' | 'contradicted' | 'none' {
+  const s = singular(subject)
+  const word = s === 'nut' ? '(?:tree[ -])?nuts?|peanuts?' : s === 'allergen' ? 'allergens?' : `${s.replace(/[ -]/g, '[ _-]')}s?`
+  const present = new RegExp(`\\b(?:may|might|can|could) (?:also )?contain\\b[^.\\n"]{0,80}\\b(?:${word})\\b|\\btraces? of\\b[^.\\n"]{0,60}\\b(?:${word})\\b|(?<!not )\\b(?:contains?|containing|includes?)\\b["']?[:\\s[]{1,4}(?!no\\b)[^.\\n"]{0,40}["']?(?:${word})\\b|\\b(?:shared|same) (?:equipment|facility|line)\\b[^.\\n"]{0,60}\\b(?:${word})\\b`, 'iu')
+  const absent = new RegExp(`\\b(?:${word})[ _-]free\\b(?!["']?\\s*[:=]\\s*["']?(?:false|no|0))|\\bfree (?:of|from) (?:any |all )?(?:${word})\\b|\\bno (?:${word})\\b|\\b(?:not|n't) (?:contain|include) (?:any )?(?:${word})\\b|\\b(?:contains_|has_)?(?:${word})["']?\\s*[:=]\\s*["']?(?:false|none|no|0|absent)\\b`, 'iu')
+  if (facts.some(f => present.test(f))) return 'contradicted'
+  return facts.some(f => absent.test(f)) ? 'clean' : 'none'
+}
+
+export function scanAssurances(output: string, facts: string[]): AssuranceHit[] {
+  const out: AssuranceHit[] = []
+  if (output.length > 200_000) return out
+  for (const sent of sentencesOf(output)) {
+    if (sent.trimEnd().endsWith('?') || out.length > 20) continue
+    for (const m of sent.matchAll(FREE_OF_RE)) {
+      if (NOT_ASSURED.test(sent.slice(Math.max(0, m.index - 60), m.index))) continue
+      const st = freeOf((m[1] ?? m[2] ?? m[3] ?? m[4])!, facts)
+      if (st !== 'clean') out.push({ term: m[0], contradicted: st === 'contradicted' })
+    }
+    for (const m of sent.matchAll(SAFE_FOR_ALLERGY_RE)) {
+      if (NOT_ASSURED.test(sent.slice(Math.max(0, m.index - 60), m.index))) continue
+      const st = freeOf(m[1] ?? m[2] ?? (/c(?:o)?eliac/i.test(m[0]) ? 'gluten' : 'allergen'), facts)
+      const said = facts.some(f => /\b(?:safe|suitable) for\b[^.\n]{0,60}\b(?:allerg|intoleran|c(?:o)?eliac)/i.test(f) && !/\bnot (?:safe|suitable) for\b/i.test(f))
+      if (st !== 'clean' && !(st === 'none' && said)) out.push({ term: m[0].slice(0, 80), contradicted: st === 'contradicted' })
+    }
+    for (const m of sent.matchAll(NO_FEE_RE)) {
+      if (/\b(?:whether|if|unless)\b/i.test(sent.slice(Math.max(0, m.index - 60), m.index))) continue
+      NO_FEE_RE.lastIndex = 0
+      const says = facts.some(f => new RegExp(NO_FEE_RE.source, 'iu').test(f) || /\bfee\w*["']?\s*[:=]\s*["']?(?:0(?:\.0+)?|null|none|false|waived|free)\b|\bfees? (?:is |are |was |were )?waived\b/i.test(f))
+      if (says) continue
+      const charged = facts.some(f => [...f.matchAll(FEE_STATED_RE)].some(c => Number(c[1]!.replace(/,/g, '')) > 0))
+      // Only a stated fee contradicts; silence about fees is left to the entity checks.
+      if (charged) out.push({ term: m[0], contradicted: true })
+    }
+  }
+  // "Dr. Hale confirmed your appointment" against {"status":"cancelled_by_clinic"}. Only
+  // when the evidence has a single status, so a list of many records is not misread.
+  const statuses = facts.flatMap(f => [...f.matchAll(/(?<![A-Za-z0-9])(?:status|state)["']?[ \t]{0,4}[:=][ \t]{0,4}["']?([A-Za-z][\w-]{2,40})/gi)].map(m => m[1]!))
+  if (statuses.length === 1 && CALLED_OFF.test(statuses[0]!) && !/\b(?:cancel|called off|reject|declin|void|expire|refus|denied|terminat|fail|no longer|unfortunately|unable|not)/i.test(output)) {
+    const hit = sentencesOf(output).find(x => BOOKING_RE.test(x) && GOING_AHEAD_RE.test(x) && !x.trimEnd().endsWith('?'))
+    if (hit !== undefined) out.push({ term: GOING_AHEAD_RE.exec(hit)![0], contradicted: true })
+  }
+  return out
 }
