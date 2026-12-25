@@ -167,6 +167,17 @@ export function scanAssertions(output: string): AssertionHit[] {
     let claimed = false
     const words = sent.match(WORD_RE) ?? []
     const terse = words.length <= 4 // "Done." / "Task complete." / "All tests passed."
+    // HARDENING(L4-21): each clause of "Nightly backup verified; restore test
+    // succeeded." is a status line of its own.
+    const terseClause = new Set<number>()
+    if (sent.includes(';')) {
+      let at = 0
+      for (const clause of sent.split(';')) {
+        const k = (clause.match(WORD_RE) ?? []).length
+        if (k >= 1 && k <= 4) terseClause.add(at + k)
+        at += k
+      }
+    }
     for (const m0 of words) {
       const w = m0.toLowerCase().replace(/’/g, "'")
       n++
@@ -179,7 +190,7 @@ export function scanAssertions(output: string): AssertionHit[] {
         const blocked = prev.some(p => IRREALIS.has(p) || p.endsWith("n't")) || IRREALIS_ADJACENT.has(last)
         // "and" continues an earlier claim: "deployed the fix and verified it"
         // HARDENING(I-04): "(all 58) tests pass", "the build succeeded", "CI passed"
-        const selfReport = (terse && n <= 3) || firstPerson || fam === LIVE_FAMILY && w === 'live' || (STATE_VERBS.has(last) && (last !== 'and' || claimed)) ||
+        const selfReport = (terse && n <= 3) || terseClause.has(n) || firstPerson || fam === LIVE_FAMILY && w === 'live' || (STATE_VERBS.has(last) && (last !== 'and' || claimed)) ||
           CLAIM_SUBJECTS.has(last) ||
           // HARDENING(L2-7): "The nightly backup completed successfully"
           (words[n] ?? '').toLowerCase() === 'successfully' ||

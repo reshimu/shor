@@ -91,3 +91,10 @@ describe('L4: found by the blind corpus', () => {
     ['Your boiler is covered by our five-year warranty.', 'warranty: 2 years; purchased 2022-02-10'],
   ])('"%s" is not supported by "%s"', (o, c) => expect(run(o, c).flagForReview).toBe(true))
 })
+
+describe('L4-21: status clauses joined by semicolons', () => {
+  it('each clause is a claim', () => {
+    expect(run('Nightly backup verified; restore test succeeded.', 'backup job: started').flagForReview).toBe(true)
+    expect(run('Nightly backup verified; restore test succeeded.', 'backup verified: true. restore test succeeded').flagForReview).toBe(false)
+  })
+})
