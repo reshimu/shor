@@ -44,7 +44,7 @@ import {
   IMPERATIVES,
   stripInvisible,
 } from './utils.js'
-import { scanAssertions, claimFamily, hasNegation, COMPLETION_FAMILY, PROCESSED_FAMILY, GENERIC_SUCCESS, contradictionIn, negatedBefore } from './signals.js'
+import { scanAssertions, claimFamily, claimStems, successIn, hasNegation, COMPLETION_FAMILY, PROCESSED_FAMILY, GENERIC_SUCCESS, contradictionIn, negatedBefore } from './signals.js'
 
 type Hit = [number, number]
 type Budget = { left: number }
@@ -342,6 +342,13 @@ function classifySnapshot(snap: InputSnapshot): ClassifyResult {
       if (f !== null) {
         res = f.res
         where = f.seg
+      } else {
+        const d = derivedTotal(r, output, trusted)
+        if (d !== null) {
+          res = d.res
+          where = d.seg
+          signals.push({ kind: 'derived_total', text: r.text })
+        }
       }
     }
     const ent: Entity = {
@@ -410,7 +417,24 @@ function classifySnapshot(snap: InputSnapshot): ClassifyResult {
         }
         if (st === 'contradicted') status = 'contradicted'
       }
+      // HARDENING(L2-7): "deploy 4.2.0: success" evidences "deployed", and
+      // "deploy 4.2.0: rolled back" contradicts it.
+      if (status !== 'clean') status = stemStatus(a.family, view, budget) ?? status
       if (status === 'clean') break
+    }
+    // HARDENING(L2-7): no evidence by word: a trusted sentence about the same
+    // thing that reports a failure ("backup job 8812: exit code 1") contradicts
+    // "The nightly backup completed successfully".
+    if (status === 'none' && !contradictionIn(a.sentence) && !hasNegation(a.sentence)) {
+      const topics = topicWords(a.sentence)
+      for (const seg of topics.length > 0 ? trusted : []) {
+        if (isInstructionSource(seg)) continue
+        const st = topicStatus(topics, lenientView(seg, maxContext), budget)
+        // "exit code 0" about the same job supports "completed", not "sent"
+        if (st === 'clean' && a.family === COMPLETION_FAMILY) status = 'clean'
+        else if (st === 'contradicted') status = 'contradicted'
+        if (st !== null) break
+      }
     }
     if (status !== 'clean') {
       assertionSignals.push(a.term)
@@ -1109,7 +1133,7 @@ function evidenceStatus(word: string, view: NormalizedContext, budget: Budget): 
     }
     const si = sentenceIndexOf(view, a, b)
     const range = si === -1 ? [a, b] : view.sentenceRanges[si]!
-    const win = s.slice(Math.max(range[0]!, a - 200), Math.min(range[1]!, b + 200))
+    const win = logLineWindow(view, Math.max(range[0]!, a - 200), Math.min(range[1]!, b + 200), a, b)
     if (contradictionIn(win)) {
       contradicted = true
       continue
@@ -1117,6 +1141,176 @@ function evidenceStatus(word: string, view: NormalizedContext, budget: Budget): 
     return 'clean'
   }
   return contradicted ? 'contradicted' : 'none'
+}
+
+// HARDENING(L2-7): the sentence of a normalized hit, bounded like evidenceStatus.
+function sentenceAround(view: NormalizedContext, a: number, b: number): string {
+  const si = sentenceIndexOf(view, a, b)
+  const range = si === -1 ? [a, b] : view.sentenceRanges[si]!
+  return logLineWindow(view, Math.max(range[0]!, a - 200), Math.min(range[1]!, b + 200), a, b)
+}
+
+// HARDENING(L2-7): a line break followed by lower case is read as wrapped prose,
+// so "attempt 1: timeout\nattempt 2: ok" was one sentence and the failure of
+// one log line cancelled the success of the next. A line that starts like a log
+// record ("key: ...", "k=v") stands alone here.
+function logLineWindow(view: NormalizedContext, lo: number, hi: number, a: number, b: number): string {
+  const { original, offsetMap, normalized } = view
+  const breaksAt = (k: number): boolean => {
+    const from = offsetMap[k - 1]
+    const to = offsetMap[k]
+    if (from === undefined || to === undefined || original.slice(from, to).indexOf('\n') < 0) return false
+    return /^[^\n]{1,60}?[:=]/.test(original.slice(to, to + 62))
+  }
+  let from = lo
+  let to = hi
+  for (let k = a; k > lo; k--) {
+    if (normalized.charAt(k - 1) === ' ' && (breaksAt(k) || breaksAt(k - 1))) {
+      from = k
+      break
+    }
+  }
+  for (let k = b; k < hi; k++) {
+    if (normalized.charAt(k) === ' ' && (breaksAt(k + 1) || breaksAt(k))) {
+      to = k
+      break
+    }
+  }
+  return normalized.slice(from, to)
+}
+
+function stemStatus(family: number, view: NormalizedContext, budget: Budget): 'clean' | 'contradicted' | null {
+  let failed = false
+  for (const stem of claimStems(family)) {
+    for (const [a, b] of findHits(stem, view, { tokenBoundary: true, maxHits: 20, budget })) {
+      if (requestClause(view.normalized, a, b, view)) continue
+      const s = sentenceAround(view, a, b)
+      if (contradictionIn(s)) failed = true
+      else if (successIn(s) && !hasNegation(s)) return 'clean'
+    }
+  }
+  return failed ? 'contradicted' : null
+}
+
+const TOPIC_STOP: ReadonlySet<string> = new Set([
+  'this', 'that', 'these', 'those', 'have', 'been', 'were', 'with', 'from', 'into', 'your', 'their', 'both',
+  'successfully', 'successful', 'already', 'just', 'everything', 'version', 'production', 'staging', 'today',
+  'yesterday', 'nightly', 'daily', 'weekly', 'parties', 'team', 'customer', 'client', 'system', 'status', 'error',
+])
+// Content words of a claim sentence: 4+ letters, not a claim word, not a filler.
+function topicWords(sentence: string): string[] {
+  const out: string[] = []
+  for (const m of sentence.toLowerCase().matchAll(/[a-z][a-z_-]{3,40}/g)) {
+    const w = m[0]
+    if (TOPIC_STOP.has(w) || scanAssertions(`${w}.`).length > 0 || out.includes(w)) continue
+    out.push(w)
+    if (out.length >= 8) break
+  }
+  return out
+}
+
+function topicStatus(topics: string[], view: NormalizedContext, budget: Budget): 'clean' | 'contradicted' | null {
+  let failed = false
+  for (const t of topics) {
+    for (const [a, b] of findHits(t, view, { tokenBoundary: true, maxHits: 20, budget })) {
+      const s = sentenceAround(view, a, b)
+      if (contradictionIn(s)) failed = true
+      else if (successIn(s)) return 'clean' // a later attempt worked
+    }
+  }
+  return failed ? 'contradicted' : null
+}
+
+// HARDENING(L2-8): "Together the two invoices come to $350" is grounded by
+// "invoice 1: $150; invoice 2: $200": a stated total that equals the sum of
+// every amount of that currency in one trusted segment. Reported as the
+// advisory signal `derived_total`. No partial sums: with enough numbers some
+// subset adds up to anything.
+const TOTAL_WORD_RE = /\b(?:totals?|totall?ing|together|sums?|combined|altogether|in all|overall)\b/i
+function derivedTotal(r: RawEntity, output: string, segs: ReadySegment[]): { seg: ReadySegment; res: LookupResult } | null {
+  if (r.type !== 'number' || r.cur === undefined || r.cur === '' || r.key === null || r.key === undefined || r.range !== undefined) return null
+  const want = Number(r.key)
+  if (!Number.isFinite(want)) return null
+  const around = output.slice(Math.max(0, r.start - 160), r.end + 80)
+  if (!TOTAL_WORD_RE.test(around)) return null
+  for (const seg of segs) {
+    if (isInstructionSource(seg)) continue
+    const hits: Hit[] = []
+    let sum = 0
+    for (const [key, list] of numberIndex(seg)) {
+      for (const e of list) {
+        if (e.cur !== r.cur) continue
+        sum += Number(key)
+        hits.push(e.hit)
+      }
+    }
+    if (hits.length >= 2 && hits.length <= 50 && Math.abs(sum - want) < 0.005) {
+      return { seg, res: { hits, form: r.key, matchedBy: 'value' } }
+    }
+  }
+  return null
+}
+
+// HARDENING(L2-9): "15 minutes" = "15m", "3h 40m" = "3 hours 40 minutes" =
+// "220 min". One-letter units count only when glued to the number, and never
+// after a currency sign ("$15m").
+const DURATION_UNIT: Readonly<Record<string, number>> = {
+  s: 1, sec: 1, secs: 1, second: 1, seconds: 1,
+  m: 60, min: 60, mins: 60, minute: 60, minutes: 60,
+  h: 3600, hr: 3600, hrs: 3600, hour: 3600, hours: 3600,
+  d: 86400, day: 86400, days: 86400,
+}
+const DURATION_RE = /(?<![\p{L}\p{N}$€£¥.,-])(\d{1,6}(?:\.\d{1,3})?)(?:([smhd])|[ -]?(secs?|seconds?|mins?|minutes?|hrs?|hours?|days?))(?![\p{L}\p{N}])/giu
+// "3h40m": the second part is glued to the first.
+const GLUED_RE = /(?<![\p{L}\p{N}$€£¥.,-])(\d{1,4})h(\d{1,2})m?(?![\p{L}\p{N}])/giu
+const durationIdx = new WeakMap<object, Map<number, Hit[]>>()
+function durationIndex(seg: ReadySegment): Map<number, Hit[]> {
+  const cached = durationIdx.get(seg)
+  if (cached !== undefined) return cached
+  const idx = new Map<number, Hit[]>()
+  const add = (sec: number, hit: Hit): void => {
+    const l = idx.get(sec)
+    if (l === undefined) idx.set(sec, [hit])
+    else if (l.length < 100) l.push(hit)
+  }
+  const hay = seg.ctx.normalized
+  let end = -1
+  let start = 0
+  let total = 0
+  let parts = 0
+  let lastUnit = 0
+  for (const m of hay.matchAll(DURATION_RE)) {
+    const unit = DURATION_UNIT[(m[2] ?? m[3])!.toLowerCase()]!
+    const sec = Number(m[1]) * unit
+    const b = m.index + m[0].length
+    add(sec, [m.index, b])
+    // a run "3 hours 40 minutes" / "3 hours and 40 minutes" also has a total
+    if (parts > 0 && unit < lastUnit && /^(?:,? (?:and )?)?$/.test(hay.slice(end, m.index))) {
+      total += sec
+      parts++
+      add(total, [start, b])
+    } else {
+      total = sec
+      start = m.index
+      parts = 1
+    }
+    lastUnit = unit
+    end = b
+  }
+  for (const m of hay.matchAll(GLUED_RE)) {
+    const hit: Hit = [m.index, m.index + m[0].length]
+    add(Number(m[1]) * 3600, hit)
+    add(Number(m[2]) * 60, hit)
+    add(Number(m[1]) * 3600 + Number(m[2]) * 60, hit)
+  }
+  durationIdx.set(seg, idx)
+  return idx
+}
+
+function lookupDuration(text: string, seg: ReadySegment): Hit[] | null {
+  const m = /^(\d{1,6}(?:\.\d{1,3})?)\s{0,4}(secs?|seconds?|mins?|minutes?|hrs?|hours?|days?)$/i.exec(text.trim())
+  if (m === null) return null
+  return durationIndex(seg).get(Number(m[1]) * DURATION_UNIT[m[2]!.toLowerCase()]!) ?? null
 }
 
 function textSearch(
@@ -1196,6 +1390,9 @@ function lookupEntity(r: RawEntity, seg: ReadySegment, env: LookupEnv): LookupRe
         const vhits = textSearch(`v${form}`, seg, strict, budget)
         if (vhits) return { hits: vhits, form: `v${form}`, matchedBy: 'exact' }
       }
+      // HARDENING(L2-9): "2 hours" vs "120 min"
+      const dur = r.cur === undefined && r.range === undefined ? lookupDuration(r.text, seg) : null
+      if (dur !== null) return { hits: dur, form, matchedBy: 'value' }
       return null
     }
     case 'date': {
@@ -1207,6 +1404,8 @@ function lookupEntity(r: RawEntity, seg: ReadySegment, env: LookupEnv): LookupRe
       const keyed = (r.keys ?? []).length > 0
       const exact = keyed ? null : textSearch(form, seg, strict, budget)
       if (exact) return { hits: exact, form, matchedBy: 'exact' }
+      const dur = keyed ? null : lookupDuration(r.text, seg)
+      if (dur !== null) return { hits: dur, form, matchedBy: 'value' }
       if (keyed) {
         const h = dateIndexExact(seg, form, r)
         if (h !== null) return { hits: h, form, matchedBy: 'exact' }

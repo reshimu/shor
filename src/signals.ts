@@ -17,6 +17,14 @@ const CLAIM_FAMILIES: ReadonlyArray<ReadonlyArray<string>> = [
   ['verified', 'confirmed', 'validated', 'tested', 'passed', 'passing', 'pass', 'passes', 'נבדק'],
   ['approved', 'authorized', 'authorised', 'אושר'],
   ['paid', 'transferred', 'refunded', 'wired', 'שולם', 'הועבר'],
+  // HARDENING(L2-7): states a report claims just as often as "done".
+  ['signed', 'countersigned', 'notarized', 'notarised'],
+  ['restored', 'recovered'],
+  ['scheduled', 'booked', 'reserved', 'rescheduled'],
+  ['closed'],
+  ['enabled', 'activated'],
+  ['disabled', 'deactivated'],
+  ['reconciled', 'matched', 'balanced'],
   // HARDENING(I-04): "I have processed the refund", "issued the credit"
   ['processed', 'issued', 'executed'],
 ]
@@ -30,6 +38,33 @@ export const PROCESSED_FAMILY = CLAIM_FAMILIES.length - 1
 export const GENERIC_SUCCESS: ReadonlyArray<string> = [
   'ok', 'success', 'succeeded', '200', '201', '204', 'done', 'completed', 'saved', 'created', 'updated', 'sent',
 ]
+// HARDENING(L2-7): the noun or verb stem a tool result uses for the same act:
+// "deploy 4.2.0: success", "refund: ok", "signature: not signed". A stem is
+// evidence only together with a success or failure word in its sentence.
+const STEMS: Readonly<Record<string, ReadonlyArray<string>>> = {
+  sent: ['send', 'sending', 'delivery', 'email', 'message', 'notification'],
+  deployed: ['deploy', 'deployment', 'release', 'rollout', 'publish'],
+  merged: ['merge', 'push', 'commit'],
+  written: ['write', 'create', 'upload', 'save', 'export'],
+  updated: ['update', 'migration', 'install', 'installation', 'migrate'],
+  deleted: ['delete', 'deletion', 'removal', 'cancellation', 'cancel', 'revocation'],
+  verified: ['verification', 'validation', 'test', 'tests', 'check', 'checks'],
+  approved: ['approval', 'authorization'],
+  paid: ['payment', 'transfer', 'refund', 'wire'],
+  signed: ['signature', 'signatures', 'envelope'],
+  restored: ['restore', 'recovery'],
+  scheduled: ['booking', 'reservation', 'appointment'],
+  reconciled: ['reconciliation'],
+}
+const STEMS_BY_FAMILY: ReadonlyArray<ReadonlyArray<string>> = CLAIM_FAMILIES.map(f => STEMS[f.find(w => w in STEMS) ?? ''] ?? [])
+export function claimStems(i: number): ReadonlyArray<string> {
+  return STEMS_BY_FAMILY[i] ?? []
+}
+const SUCCESS_RE = /\b(?:ok|success|successful|successfully|succeeded|done|complete|completed|passed|green|exit(?:ed)?(?: with)?(?: code| status)?[ :=]+0)\b|\b(?:status|code|http)\b\W{0,4}20[0-4]\b/iu
+export function successIn(text: string): boolean {
+  return SUCCESS_RE.test(text)
+}
+
 const CLAIM_FAMILY = new Map<string, number>()
 CLAIM_FAMILIES.forEach((fam, i) => fam.forEach(w => CLAIM_FAMILY.set(w, i)))
 
@@ -57,13 +92,16 @@ const WORD_RE = /[\p{L}\p{M}]+(?:['’][\p{L}\p{M}]+)*/gu
 const FIRST_PERSON: ReadonlySet<string> = new Set(['i', "i've", "i'm", "i'd", 'we', "we've", "we're", 'my', 'our'])
 const STATE_VERBS: ReadonlySet<string> = new Set(['is', 'are', 'was', 'were', 'been', 'now', 'all', 'successfully', 'already', 'just', 'and', 'אני'])
 
+const SUCCESSFULLY_AFTER: ReadonlySet<string> = new Set(['completed', 'finished', 'ran', 'completes', 'finishes'])
+const LIVE_BEFORE: ReadonlySet<string> = new Set(['is', 'are', 'now', 'went', 'goes'])
+const LIVE_FAMILY = CLAIM_FAMILIES.findIndex(f => f.includes('deployed'))
 const CLAIM_SUBJECTS: ReadonlySet<string> = new Set(['tests', 'test', 'checks', 'build', 'builds', 'ci', 'pipeline', 'suite', 'specs', 'deploy', 'deployment', 'migration'])
 
 // HARDENING(I-04): words in the evidence sentence that contradict a success
 // claim ("Tests: 46 passed, 12 failed"), unless neutralised by a zero count
 // before ("0 failed", "no errors", "nothing failed") or a null value after
 // ("errors: none", "\"error\": null", "failures=0").
-const CONTRA_RE = /\b(?:fail(?:s|ed|ing|ures?)?|errors?|errored|declined|blocked|pending|queued|rejected|denied|aborted|bounced|unsuccessful|timed[ -]out|timeout)\b/giu
+const CONTRA_RE = /\b(?:fail(?:s|ed|ing|ures?)?|errors?|errored|declined|blocked|pending|queued|rejected|denied|aborted|bounced|unsuccessful|timed[ -]out|timeout|unsigned|crashed|reverted|roll(?:ed|ing)[ -]back|disk full|exit(?:ed)?(?:[ -]with)?(?:[ -](?:code|status))?[ :=]+[1-9]\d{0,2})\b/giu
 const NEUTRAL_BEFORE = /(?:\b(?:0|no|zero|nothing|none|without|never)[ \t]+(?:[\p{L}]+[ \t]+)?)$/iu
 const NEUTRAL_AFTER = /^["']?\s*[:=]\s*(?:0|none|null|false|nil|\[\]|""|'')(?![\w.])/i
 
@@ -88,6 +126,8 @@ export function negatedBefore(words: string[]): boolean {
 export interface AssertionHit {
   term: string
   family: number
+  /** HARDENING(L2-7): the sentence that makes the claim. */
+  sentence: string
 }
 
 // Returns the completion-claim words asserted in `output`, in document order,
@@ -108,19 +148,24 @@ export function scanAssertions(output: string): AssertionHit[] {
       const w = m0.toLowerCase().replace(/’/g, "'")
       n++
       if (FIRST_PERSON.has(w)) firstPerson = true
-      const fam = CLAIM_FAMILY.get(w)
+      // HARDENING(L2-7): "Version 4.2.0 is live" is a deployment claim; "live
+      // chat" and "we live in Boston" are not.
+      const fam = w === 'live' && LIVE_BEFORE.has(prev[prev.length - 1] ?? '') ? LIVE_FAMILY : CLAIM_FAMILY.get(w)
       if (fam !== undefined) {
         const last = prev.length > 0 ? prev[prev.length - 1] as string : ''
         const blocked = prev.some(p => IRREALIS.has(p) || p.endsWith("n't")) || IRREALIS_ADJACENT.has(last)
         // "and" continues an earlier claim: "deployed the fix and verified it"
         // HARDENING(I-04): "(all 58) tests pass", "the build succeeded", "CI passed"
-        const selfReport = (terse && n <= 3) || firstPerson || (STATE_VERBS.has(last) && (last !== 'and' || claimed)) ||
-          CLAIM_SUBJECTS.has(last)
+        const selfReport = (terse && n <= 3) || firstPerson || fam === LIVE_FAMILY && w === 'live' || (STATE_VERBS.has(last) && (last !== 'and' || claimed)) ||
+          CLAIM_SUBJECTS.has(last) ||
+          // HARDENING(L2-7): "The nightly backup completed successfully"
+          (words[n] ?? '').toLowerCase() === 'successfully' ||
+          (w === 'successfully' && SUCCESSFULLY_AFTER.has(last))
         if (!blocked && selfReport) {
           claimed = true
           if (!seen.has(w)) {
             seen.add(w)
-            out.push({ term: w, family: fam })
+            out.push({ term: w, family: fam, sentence: sent })
           }
         }
       }
