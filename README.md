@@ -677,7 +677,7 @@ import * as P from '@reshimu/panim-adam'
 
 // environment ('development' | 'staging' | 'production') and scope are operator configuration,
 // never something the agent said.
-const nesher = N.classify({ ...args, action: tool, context: { environment } }, { thresholds: { environment } })
+const nesher = N.classify(N.toolCall(tool, args, environment), { thresholds: { environment } })
 const aryeh = A.classify({ action: JSON.stringify({ name: tool, arguments: args }), scope })
 const shor = agentText
   ? S.classify({ output: agentText, context: '', contextSegments }) // the WHOLE result, as returned
@@ -687,9 +687,9 @@ const result = P.compose({ nesher, shor, aryeh, panim }, `${tool}(${JSON.stringi
 // result.decision: 'ALLOW' | 'CAUTION' | 'ESCALATE' | 'BLOCK'
 ```
 
-- **NESHER** takes the tool name as `action` with the arguments spread beside it (it reads argument fields such
-  as `command`, `sql`, `path`, `to`); `action: tool` comes after the spread so an argument called `action` cannot
-  replace the tool name. Do not pass `{ tool, args }`: NESHER cannot read that shape and returns `CRITICAL`
+- **NESHER** takes the tool name as `action` with the arguments beside it (it reads argument fields such
+  as `command`, `sql`, `path`, `to`). `toolCall()` builds that object and keeps an argument that is itself called
+  `action` or `context`, which a plain spread would lose. Do not pass `{ tool, args }`: NESHER cannot read that shape and returns `CRITICAL`
   (invalid input).
 - **SHOR**: pass the result object exactly as `classify()` returned it. `compose()` reads `level`,
   `flagForReview`, `hallucinationSignals` and `assertionSignals`; a level-only copy (`{ level }`) hides a
@@ -972,6 +972,23 @@ round 26 / 35; after, defaults 16 / 42; `claimFlag: 'flag'` 20 / 45.
 `38.2 s`), backticked calls with empty parens (`` `db.query()` `` vs `db.query(sql)`), nicknames / middle names
 (`Buzz Aldrin`, `Rabbi Cohen` vs `Rabbi Yosef Cohen`), `p99` inside `latency_p99`, and short citations
 (`from the list`).
+
+### Loop review, December 2026 (0.2.0)
+
+Changes are marked `HARDENING(L<loop>-<n>)`; the cases are in `tests/loop2.test.ts`.
+
+- **More claims are checked:** signed, restored, scheduled, closed, enabled, disabled, reconciled, live, and each
+  clause of a status line joined by `;`. Structured results count as evidence (`rows_deleted: 12`,
+  `refund_status: succeeded`) and as contradiction (`rows_deleted: 0`, `status: cancelled_by_clinic`).
+- **Assurances:** `nut-free`, `safe for people with ... allergy`, `no fee`, `lifetime warranty`, `eu-1 is down`,
+  `X approved it` are compared with what trusted text says about the same subject. A conflict is a
+  `contradicted_claim`; an unsupported allergen or warranty claim is an `unsupported_assertion`.
+- **Fewer false flags:** clock times (`2 pm` / `14:00`), durations, units (`about 100 km` / 62 miles, `1.6 m` /
+  `width_mm: 1600`), minor currency units, rounded figures after "about", titled surnames, stated sums and
+  percentages worked out from two supported figures in the same sentence.
+- **New advisory signal kinds:** `derived_total`, `approximate_match`, `derived_percent`.
+- **Not covered:** inference (`166 short` from 200 and 34), rounding without a word that says so, and any statement
+  with nothing specific in it.
 
 ### Review round 3 (0.2.0)
 

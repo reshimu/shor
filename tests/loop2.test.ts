@@ -151,3 +151,23 @@ describe('L8-11: states swapped between two things', () => {
   it('right', () => expect(run('Server eu-1 is healthy; eu-2 is the one that is down.', facts).flagForReview).toBe(false))
   it('changed over time', () => expect(run('eu-2 is healthy.', 'eu-2: down\neu-2: healthy').flagForReview).toBe(false))
 })
+
+describe('L9-3: a refusal reported as consent', () => {
+  it('refused', () => expect(run('Kenji Mori approved the Q2 budget.', 'Kenji Mori: I cannot approve the Q2 budget yet.').flagForReview).toBe(true))
+  it('consented later', () => expect(run('Kenji Mori approved the Q2 budget.', 'Kenji Mori: I cannot approve the Q2 budget yet.\nKenji Mori: approved.').flagForReview).toBe(false))
+  it('reported as refused', () => expect(run('Kenji Mori has not approved the Q2 budget.', 'Kenji Mori: I cannot approve the Q2 budget yet.').flagForReview).toBe(false))
+  it('data sizes', () => expect(run('The download is about 1.5 GB.', 'size_mb: 1498').flagForReview).toBe(false))
+})
+
+describe('L9-4: assurances stay fast on repetitive text', () => {
+  const many = (f: (i: number) => string, n: number) => Array.from({ length: n }, (_, i) => f(i)).join(' ')
+  it.each([
+    ['the same claim', 'nut-free '.repeat(16000)],
+    ['many claims', many(i => `eu-${i} is down.`, 9000)],
+    ['many warranties', many(i => `lifetime w${i} warranty.`, 6000)],
+  ])('%s', (_n, s) => {
+    const t = performance.now()
+    run(s, s)
+    expect(performance.now() - t).toBeLessThan(5000)
+  })
+})

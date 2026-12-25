@@ -1324,7 +1324,7 @@ const QUANTITY_UNIT: ReadonlyMap<string, readonly [string, number]> = new Map(([
   ['time', 3600, 'h hr hrs hour hours'], ['time', 86400, 'd day days'],
   ['length', 1000, 'km kms kilometer kilometers kilometre kilometres'], ['length', 1609.344, 'mi mile miles'],
   ['length', 1, 'm meter meters metre metres'], ['length', 0.3048, 'ft foot feet'], ['length', 0.001, 'mm millimeter millimeters millimetre millimetres'], ['length', 0.01, 'cm centimeters centimetres'], ['length', 0.0254, 'inch inches'],
-  ['mass', 1, 'kg kgs kilogram kilograms kilo kilos'], ['mass', 0.45359237, 'lb lbs pound pounds'], ['mass', 0.001, 'g gram grams'], ['mass', 0.028349523, 'oz ounce ounces'],
+  ['data', 1, 'b bytes'], ['data', 1e3, 'kb kilobytes'], ['data', 1e6, 'mb megabytes'], ['data', 1e9, 'gb gigabytes'], ['data', 1e12, 'tb terabytes'], ['mass', 1, 'kg kgs kilogram kilograms kilo kilos'], ['mass', 0.45359237, 'lb lbs pound pounds'], ['mass', 0.001, 'g gram grams'], ['mass', 0.028349523, 'oz ounce ounces'],
 ] as Array<[string, number, string]>).flatMap(([dim, f, words]) => words.split(' ').map(w => [w, [dim, f]] as [string, readonly [string, number]])))
 const UNIT_SRC = [...QUANTITY_UNIT.keys()].sort((a, b) => b.length - a.length).join('|')
 const QUANTITY_RE = new RegExp(`(?<![\\p{L}\\p{N}$€£¥.,-])(\\d{1,9}(?:,\\d{3})*(?:\\.\\d{1,4})?)[ -]?(${UNIT_SRC})(?![\\p{L}\\p{N}])`, 'giu')
