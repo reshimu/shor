@@ -129,9 +129,9 @@ for entity in result.entities:
 # - '47 customers' [number] found=True
 ```
 
-The TypeScript and Python implementations are functionally identical. A cross-language parity test runs every fixture through both and asserts the same `level`, `score`, `flag_for_review`, and per-entity `(text, type, found)` triple. If you mix the two — TS in a Node service, Python in a batch eval — you can rely on the same signal.
+The two implementations give the same answer. The Python rules are generated from the TypeScript source (`scripts/python-port/`), and CI runs a shared set of about 700 inputs through both and compares every field of the result. One difference: Python counts characters where TypeScript counts UTF-16 units, so offsets, length limits and reported lengths differ for text with emoji or other characters outside the basic plane.
 
-> **0.2.0:** the Python port (`pip install reshimu-shor`) is still **0.1.1**. It includes neither the [0.2.0 hardening changes](#hardening-changes-in-020) nor the [review round 2 fixes](#review-round-2-020). Until it is ported, the two implementations disagree wherever 0.2.0 changed behaviour (the parity CI job fails), and the statement above holds only for 0.1.1. Do not rely on the Python package as a security gate equivalent to the TypeScript one.
+> `reshimu-shor` **0.1.x** on PyPI does not have the [0.2.0 changes](#hardening-changes-in-020). Use 0.2.0 or later.
 
 ---
 
@@ -431,12 +431,23 @@ from reshimu_shor import classify
 
 def classify(
     output: str,
-    context: str,
+    context: str | None = None,
     *,
+    context_segments: Sequence[str | ContextSegment | dict] | None = None,
     strict: bool = False,
     min_entities: int = 1,
-    entity_types: list[str] | None = None,
-    stopwords: list[str] | None = None,
+    entity_types: Sequence[str] | None = None,
+    stopwords: Iterable[str] | None = None,
+    extra_stopwords: Iterable[str] | None = None,
+    flag_indeterminate: "auto" | "never" | "always" = "auto",
+    indeterminate_flag_length: int = 280,
+    max_input_length: int = 200_000,
+    max_context_length: int = 2_000_000,
+    max_entities: int = 1000,
+    max_segments: int = 1000,
+    strict_signals: bool = False,
+    claim_flag: "flag" | "advisory" = "advisory",
+    date_order: "mdy" | "dmy" | "either" = "either",
 ) -> ClassifyResult: ...
 
 @dataclass(frozen=True)
@@ -736,7 +747,7 @@ Number normalization is digit-only by design. Generating spelled-out alternates 
 
 **What happens if my output and context are not in UTF-8?**
 
-SHOR assumes both are UTF-8 strings. Decoding is the caller's responsibility. In 0.1.1 the regex character classes were ASCII-bounded, so non-ASCII letters in proper nouns were not extracted. *0.2.0 (TypeScript):* proper nouns are Unicode-aware (`José García`, `Иван Петров`, Hebrew/Arabic after an honorific), both sides are NFKC-folded, every default-ignorable (invisible) character is removed, and a mark or format character left inside a number or name fails closed (`obfuscated_entity`). Identifiers (`user.email`, `src/app.ts`) are still ASCII-only. The Python port is still 0.1.1 and keeps the ASCII behaviour.
+SHOR assumes both are UTF-8 strings. Decoding is the caller's responsibility. In 0.1.1 the regex character classes were ASCII-bounded, so non-ASCII letters in proper nouns were not extracted. *0.2.0:* proper nouns are Unicode-aware (`José García`, `Иван Петров`, Hebrew/Arabic after an honorific), both sides are NFKC-folded, every default-ignorable (invisible) character is removed, and a mark or format character left inside a number or name fails closed (`obfuscated_entity`). Identifiers (`user.email`, `src/app.ts`) are still ASCII-only.
 
 **Can I extend the entity types?**
 
@@ -761,7 +772,7 @@ For very short outputs over very large contexts, false-positive rates do rise. S
 
 **Is the source auditable?**
 
-Yes. The TypeScript implementation is ~2,800 non-blank lines (~3,600 with comments) of zero-dep, strict-typed source as of 0.2.0; every hardening change is marked `HARDENING(...)` in the code. The Python port (0.1.1) is ~1,000 lines and does not include the 0.2.0 changes. There are no models, no remote calls, no opaque dependencies. You can read every line of code that decides whether to flag an output. This is one of the explicit design goals.
+Yes. The TypeScript implementation is ~2,800 non-blank lines (~3,600 with comments) of zero-dep, strict-typed source as of 0.2.0; every hardening change is marked `HARDENING(...)` in the code. The Python rules are generated from it, plus a small hand-written layer for the places where the two languages differ (`python/reshimu_shor/_js.py`). There are no models, no remote calls, no opaque dependencies. You can read every line of code that decides whether to flag an output. This is one of the explicit design goals.
 
 ---
 
@@ -855,10 +866,10 @@ mypy --strict reshimu_shor
 
 # Cross-language parity
 npx tsx scripts/generate-golden.ts   # regenerate tests/parity_golden.json from TS
-cd python && pytest tests/test_cross_language_parity.py -v
+cd python && pytest tests/test_cross_language_parity.py tests/test_port_parity.py -v
 ```
 
-PRs should keep both the TypeScript and Python implementations in sync. The cross-language parity test is the contract; if you change one side, you change the other, and the parity test confirms it.
+Change the rules in the TypeScript source only, then run `sh scripts/python-port/build.sh` and `npx tsx scripts/generate-golden.ts` to regenerate the Python modules and the expected results. CI fails when either is out of date.
 
 ---
 

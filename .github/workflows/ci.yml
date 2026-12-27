@@ -30,7 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ['3.10', '3.11', '3.12']
+        python-version: ['3.10', '3.11', '3.12', '3.13', '3.14']
     defaults:
       run:
         working-directory: python
@@ -60,9 +60,13 @@ jobs:
         run: npm ci
       - name: Regenerate parity golden from TS
         run: npx tsx scripts/generate-golden.ts
+      - name: Check that the Python modules and expected results are up to date
+        run: |
+          node scripts/python-port/ts2py.cjs . python/reshimu_shor scripts/python-port/config.json
+          git diff --exit-code
       - name: Install Python package
         working-directory: python
         run: pip install -e ".[dev]"
       - name: Run cross-language parity test
         working-directory: python
-        run: pytest tests/test_cross_language_parity.py -v
+        run: pytest tests/test_cross_language_parity.py tests/test_port_parity.py

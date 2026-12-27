@@ -1,0 +1,40 @@
+{
+  "modules": [
+    {
+      "ts": "utils",
+      "py": "utils"
+    },
+    {
+      "ts": "lookup",
+      "py": "lookup"
+    },
+    {
+      "ts": "signals",
+      "py": "signals"
+    },
+    {
+      "ts": "extractor",
+      "py": "extractor"
+    },
+    {
+      "ts": "classifier",
+      "py": "_core"
+    }
+  ],
+  "overrides": {
+    "extractor.punycodeHost": [
+      "def punycodeHost(host: Any) -> Any:",
+      "    try:",
+      "        port = js.re(\":\\\\d{1,5}$\", \"\").exec(host)",
+      "        h = js.ascii_host(host[:-len(port[0])] if port is not None else host)",
+      "        return h + port[0] if port is not None else h",
+      "    except ValueError:",
+      "        return host"
+    ],
+    "classifier.BUILTIN_PROTOS": [],
+    "classifier.readProp": [
+      "def readProp(o: Any, k: Any) -> Any:",
+      "    return js.get(o, k)"
+    ]
+  }
+}

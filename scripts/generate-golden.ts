@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { classify } from '../src/index.js'
-import type { ClassifyOptions, Entity } from '../src/index.js'
+import type { ClassifyInput, ClassifyOptions, Entity } from '../src/index.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const FIXTURE_DIR = join(__dirname, '..', 'tests', 'fixtures')
@@ -58,3 +58,12 @@ for (const file of files) {
 
 writeFileSync(OUTPUT, JSON.stringify(out, null, 2) + '\n')
 console.log(`Wrote ${Object.keys(out).length} golden results to ${OUTPUT}`)
+
+// Second set: full results for the shared inputs in tests/data/port_inputs.json.
+// Python counts characters, not UTF-16 units; the inputs contain no astral
+// characters, so offsets are the same in both languages.
+const DATA_DIR = join(__dirname, '..', 'tests', 'data')
+const portInputs = JSON.parse(readFileSync(join(DATA_DIR, 'port_inputs.json'), 'utf-8')) as ClassifyInput[]
+const portGolden = portInputs.map(i => JSON.stringify(classify(i)))
+writeFileSync(join(DATA_DIR, 'port_golden.json'), '[\n' + portGolden.join(',\n') + '\n]\n')
+console.log(`Wrote ${portGolden.length} full results to ${join(DATA_DIR, 'port_golden.json')}`)

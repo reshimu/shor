@@ -201,9 +201,14 @@ def test_proper_multi_not_at_sentence_start() -> None:
     assert "New York City" in pns
 
 
-def test_proper_multi_at_sentence_start_filtered() -> None:
-    pns = _find("New York City is great.", "proper_noun")
-    assert "New York City" not in pns
+def test_proper_multi_at_sentence_start_when_prose_follows() -> None:
+    # 0.2.0: "John Smith approved the wire." used to slip through unchecked
+    assert "New York City" in _find("New York City is great.", "proper_noun")
+
+
+def test_title_case_heading_filtered() -> None:
+    assert _find("Next Steps\nPlease review the plan.", "proper_noun") == []
+    assert _find("Task Complete.", "proper_noun") == []
 
 
 def test_proper_single_repeated() -> None:
@@ -263,4 +268,5 @@ def test_empty_stopword_override_disables_filter() -> None:
         for e in extract("The The The And And things go.", frozenset())
         if e.type == "proper_noun"
     ]
-    assert any(e.text == "The" for e in pns)
+    # 0.2.0: the sentence-initial capitalised run is one name span
+    assert [e.text for e in pns] == ["The The The And And"]

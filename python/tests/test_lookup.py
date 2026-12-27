@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
-from reshimu_shor.lookup import LookupConstraints, build_normalized_context, find_all
+from typing import Any
 
-LENIENT = LookupConstraints(token_boundary=False, single_sentence=False)
-STRICT = LookupConstraints(token_boundary=True, single_sentence=True)
+from reshimu_shor import _js as js
+from reshimu_shor.lookup import buildNormalizedContext as build_normalized_context
+from reshimu_shor.lookup import findAll
+
+LENIENT = js.Obj(tokenBoundary=False, singleSentence=False)
+STRICT = js.Obj(tokenBoundary=True, singleSentence=True)
+
+
+def find_all(needle: str, ctx: Any, constraints: Any) -> list[tuple[int, int]]:
+    return [(a, b) for a, b in findAll(needle, ctx, constraints)]
 
 
 def test_collapses_whitespace() -> None:
@@ -26,31 +34,31 @@ def test_normalizes_smart_quotes() -> None:
     assert '"hello"' in ctx.normalized
 
 
-def test_offset_map_back_to_original() -> None:
+def test_offsetMap_back_to_original() -> None:
     ctx = build_normalized_context("Hello   World", False)
-    assert ctx.offset_map[0] == 0
-    assert ctx.offset_map[-1] == 12
+    assert ctx.offsetMap[0] == 0
+    assert ctx.offsetMap[-1] == 12
 
 
-def test_sentence_ranges() -> None:
+def test_sentenceRanges() -> None:
     ctx = build_normalized_context("First sentence. Second sentence! Third? End.", False)
-    assert len(ctx.sentence_ranges) >= 4
+    assert len(ctx.sentenceRanges) >= 4
 
 
 def test_no_split_on_decimal() -> None:
     ctx = build_normalized_context("Pi is 3.14 approximately. Next.", False)
-    assert len(ctx.sentence_ranges) == 2
+    assert len(ctx.sentenceRanges) == 2
 
 
 def test_newline_capital_break() -> None:
     ctx = build_normalized_context("First fragment\nSecond fragment", False)
-    assert len(ctx.sentence_ranges) >= 2
+    assert len(ctx.sentenceRanges) >= 2
 
 
 def test_empty_input() -> None:
     ctx = build_normalized_context("", False)
     assert ctx.normalized == ""
-    assert ctx.sentence_ranges == []
+    assert ctx.sentenceRanges == []
 
 
 def test_whitespace_only_input() -> None:
